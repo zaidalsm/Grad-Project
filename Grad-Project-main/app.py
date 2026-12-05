@@ -5,6 +5,7 @@ Files:  app.py (this file), robot.py (robot connection, mock for now),
         templates/index.html (the page), templates/report.html (printable report)
 Data:   inspections/inspections.db, inspections/images, inspections/results
 """
+import math
 import os
 import re
 import shutil
@@ -42,6 +43,41 @@ MODEL = {"state": "loading", "error": ""}
 TOKEN_RE = re.compile(r"^[0-9a-f]{12}$")
 REVIEW_STATES = ("pending", "accepted", "rejected")
 PUBLIC_FOLDERS = ("images", "results", "tmp")   # the only folders the browser may read
+
+# ---------- image quality filter ----------
+# Starting values only. Set them from YOUR good and bad photos (see the command below).
+QUALITY_CHECK = False
+MIN_SHARPNESS = 40.0     # below this the image is too blurry
+MIN_BRIGHTNESS = 50.0    # below this the image is too dark (0-255)
+QUALITY_WIDTH = 640      # every image is shrunk to this width first, so the numbers
+                         # do not depend on the camera resolution
+
+
+def image_quality(img):
+    """Return (sharpness, brightness). Low sharpness = blurry. Low brightness = dark."""
+    h, w = img.shape[:2]
+    if w != QUALITY_WIDTH:
+        img = cv2.resize(img, (QUALITY_WIDTH, max(1, round(h * QUALITY_WIDTH / w))),
+                         interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var()), float(gray.mean())
+ENHANCE_DARK = True      # brighten dark images before the model sees them
+DARK_BELOW = 90.0        # images darker than this get enhanced (0-255)
+TARGET_BRIGHTNESS = 110  # how bright the enhanced image should be
+
+
+def enhance_dark(img):
+    """Lift shadows (CLAHE on the lightness channel), then brighten to the target level."""
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    l, a, b = cv2.split(lab)
+    l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l)
+    out = cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
+    mean = float(cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).mean())
+    if 1 < mean < TARGET_BRIGHTNESS:
+        gamma = max(0.4, math.log(TARGET_BRIGHTNESS / 255) / math.log(mean / 255))
+        table = ((np.arange(256) / 255.0) ** gamma * 255).astype("uint8")
+        out = cv2.LUT(out, table)
+    return out
 
 
 # ---------- database (sqlite3 is built into Python) ----------
@@ -162,16 +198,37 @@ def api_analyze():
     if MODEL["state"] == "error":
         return jsonify({"error": "The model failed to load: " + MODEL["error"]}), 500
 
+    sharpness, brightness = image_quality(img)
+    quality = {"sharpness": round(sharpness, 1), "brightness": round(brightness, 1)}
+    if QUALITY_CHECK:
+        reasons = []
+        if sharpness < MIN_SHARPNESS:
+            reasons.append("too blurry")
+        if brightness < MIN_BRIGHTNESS:
+            reasons.append("too dark")
+        if reasons:
+            return jsonify({"error": "Image is " + " and ".join(reasons)
+                                     + ". Please retake the photo (hold still, add light).",
+                                                        "rejected": True, "quality": quality}), 422
+
     token = uuid.uuid4().hex[:12]
     src = TMP / f"{token}.jpg"
-    cv2.imwrite(str(src), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    cv2.imwrite(str(src), img, [cv2.IMWRITE_JPEG_QUALITY, 95])   # the original is what gets saved
+    enhanced = ENHANCE_DARK and brightness < DARK_BELOW
+    use = src
+    if enhanced:
+        use = TMP / f"{token}_enh.jpg"
+        cv2.imwrite(str(use), enhance_dark(img), [cv2.IMWRITE_JPEG_QUALITY, 95])
     t0 = time.perf_counter()
     try:
         with LOCK:
-            result = predict_one.analyze_image(src)
+            result = predict_one.analyze_image(use)
     except Exception as e:
         src.unlink(missing_ok=True)
+        use.unlink(missing_ok=True)
         return jsonify({"error": f"Analysis failed: {e}"}), 500
+    if enhanced:
+        use.unlink(missing_ok=True)
     seconds = time.perf_counter() - t0
 
     cv2.imwrite(str(TMP / f"{token}_overlay.jpg"), result["overlay"], [cv2.IMWRITE_JPEG_QUALITY, 90])
@@ -181,6 +238,8 @@ def api_analyze():
         "corrosion_ratio": result["corrosion_ratio"],
         "corrosion_percent": round(100 * result["corrosion_ratio"], 1),
         "seconds": round(seconds, 2),
+        "quality": quality,
+        "enhanced": enhanced,
         "image_url": f"/files/tmp/{token}.jpg",
         "overlay_url": f"/files/tmp/{token}_overlay.jpg",
     })

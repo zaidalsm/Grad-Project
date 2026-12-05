@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Corrosion inspection report</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='inspection.css') }}">
+  <style>
+    .report { max-width: 980px; margin: auto; padding: 30px clamp(14px, 4vw, 44px); }
+    .report-nav { justify-content: space-between; margin-bottom: 18px; }
+    .report-nav a { text-decoration: none; }
+    .report-head, .report-record { margin-bottom: 14px; }
+    .report-head .brand-mark { margin-bottom: 14px; }
+    .report h1 { margin-bottom: 12px; font-size: clamp(30px, 5vw, 54px); }
+    .report .metrics { margin-top: 16px; margin-bottom: 12px; }
+    .report-record { break-inside: avoid; overflow-wrap: anywhere; }
+    .report-record header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 13px; }
+    .report-record header h2 { font-size: 20px; }
+    .report-record > p { margin-top: 10px; }
+    .report-record .pic { height: auto; max-height: 260px; aspect-ratio: 4 / 3; }
+    @media print {
+      @page { margin: 14mm; }
+      body { background: white; color: black; }
+      .report { padding: 0; }
+      .report-nav { display: none; }
+      .panel { box-shadow: none; }
+      .report-record .pic { max-height: 170px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="report">
+    <nav class="actions report-nav" aria-label="Report actions">
+      <a class="button" href="{{ url_for('index') }}">← Inspection console</a>
+      <button class="primary" type="button" onclick="window.print()">Print / Save as PDF</button>
+    </nav>
+    <header class="panel report-head">
+      <span class="brand-mark" aria-hidden="true">◎</span>
+      <h1>Corrosion inspection report</h1>
+      <p class="note">Generated {{ generated }} · Model {{ model }}</p>
+      <div class="metrics">
+        <div class="metric"><span>Inspections</span><strong>{{ rows|length }}</strong></div>
+        <div class="metric"><span>Pending</span><strong>{{ counts.pending }}</strong></div>
+        <div class="metric"><span>Accepted</span><strong>{{ counts.accepted }}</strong></div>
+        <div class="metric"><span>Rejected</span><strong>{{ counts.rejected }}</strong></div>
+      </div>
+      <p class="note">Percentages describe the visible corroded area in each image. Depth, thickness and remaining service life require separate assessment. Rust-coloured surfaces can trigger false positives. Pending results are awaiting human review.</p>
+    </header>
+    {% for r in rows %}
+    <article class="panel report-record">
+      <header>
+        <div><h2>{{ r.code }}</h2><p class="note">Zone {{ r.zone }} · {{ r.date }} {{ r.time }}</p></div>
+        <div class="actions"><strong>{{ r.corrosion_percent }}% visible corrosion</strong><span class="review-state st-{{ r.review_status }}">{{ r.review_status }}</span></div>
+      </header>
+      <div class="result">
+        <figure><img class="pic" src="{{ r.image_url }}" alt="Original inspection photo"><figcaption>Original capture</figcaption></figure>
+        <figure><img class="pic" src="{{ r.overlay_url }}" alt="Inspection photo with corrosion marked in red"><figcaption>Detected corrosion · red overlay</figcaption></figure>
+      </div>
+      {% if r.notes %}<p><strong>Notes:</strong> {{ r.notes }}</p>{% endif %}
+      {% if r.review_comment %}<p><strong>Reviewer comment:</strong> {{ r.review_comment }}</p>{% endif %}
+    </article>
+    {% else %}
+    <p class="panel">No inspections found for this report.</p>
+    {% endfor %}
+  </main>
+</body>
+</html>

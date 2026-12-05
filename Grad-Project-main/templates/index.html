@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#132922">
+  <title>Inspection console · Corrosion Inspection</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='inspection.css') }}">
+  <script src="{{ url_for('static', filename='inspection.js') }}" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="{{ url_for('index') }}">
+      <span class="brand-mark" aria-hidden="true">◎</span>
+      <span>Corrosion<span class="brand-subtitle">Inspection</span></span>
+    </a>
+    <nav aria-label="Workspace">
+      <a class="nav-link active" href="#console"><span aria-hidden="true">⌖</span> Inspection console</a>
+      <a class="nav-link" href="#records"><span aria-hidden="true">▤</span> Saved inspections</a>
+      <a class="nav-link" href="{{ url_for('report') }}"><span aria-hidden="true">↗</span> Reports</a>
+    </nav>
+    <div class="sidebar-foot">SURFACE INSPECTION</div>
+  </aside>
+
+  <main id="console" class="workspace">
+    <header class="workspace-head">
+      <div>
+        <h1>Inspection console</h1>
+        <p>Capture, analyse and review surface corrosion.</p>
+      </div>
+      <div class="status-group" aria-live="polite">
+        <span class="pill" id="robotPill">Robot: checking</span>
+        <span class="pill" id="modelPill">Model: checking</span>
+      </div>
+    </header>
+
+    <div class="metrics" aria-label="Loaded inspection totals">
+      <div class="metric"><span>Saved inspections</span><strong id="totalCount">—</strong></div>
+      <div class="metric"><span><i class="dot pending"></i> Pending review</span><strong id="pendingCount">—</strong></div>
+      <div class="metric"><span><i class="dot accepted"></i> Accepted</span><strong id="acceptedCount">—</strong></div>
+      <div class="metric"><span><i class="dot rejected"></i> Rejected</span><strong id="rejectedCount">—</strong></div>
+    </div>
+
+    <div class="console-grid">
+      <section class="panel" aria-labelledby="captureTitle">
+        <div class="panel-head">
+          <span class="panel-icon" aria-hidden="true">⦿</span>
+          <div><h2 id="captureTitle">Camera capture</h2><p>Use a live camera or upload an inspection photo.</p></div>
+        </div>
+        <div class="viewport">
+          <span class="feed-tag" id="feedTag">● &nbsp; CAMERA OFF</span>
+          <div class="viewfinder" id="viewfinder">
+            <div class="reticle" aria-hidden="true"><span></span></div>
+            <strong>Camera is off</strong>
+            <span>Start the camera to see the live feed.</span>
+          </div>
+          <video id="video" autoplay playsinline muted hidden aria-label="Live camera feed"></video>
+          <canvas id="canvas" hidden></canvas>
+        </div>
+        <div class="actions capture-actions">
+          <button id="camBtn" class="primary"><span aria-hidden="true">⦿</span> <span id="camLabel">Start camera</span></button>
+          <button id="snapBtn" disabled>Capture and analyse</button>
+          <label class="button upload-button"><span aria-hidden="true">↑</span> Upload photo
+            <input type="file" id="file" accept="image/*" aria-label="Upload inspection photo">
+          </label>
+        </div>
+        <p class="msg" id="camMsg" role="status"></p>
+      </section>
+
+      <section class="panel robot-panel" aria-labelledby="robotTitle">
+        <div class="panel-head">
+          <span class="panel-icon" aria-hidden="true">✥</span>
+          <div><h2 id="robotTitle">Robot control</h2><p>Manual movement commands</p></div>
+        </div>
+        <div class="banner" id="mockBanner" hidden><strong>Simulation mode</strong><span>Commands are logged. Physical movement is disabled.</span></div>
+        <div class="dpad" aria-label="Movement controls">
+          <button class="forward" data-cmd="forward" aria-label="Forward" title="Forward">↑</button>
+          <button class="left" data-cmd="left" aria-label="Left" title="Left">←</button>
+          <button class="stop" data-cmd="stop">STOP</button>
+          <button class="right" data-cmd="right" aria-label="Right" title="Right">→</button>
+          <button class="back" data-cmd="back" aria-label="Back" title="Back">↓</button>
+        </div>
+        <p class="note last-command" id="lastCmd">No commands sent yet.</p>
+        <p class="msg" id="cmdMsg" role="status"></p>
+      </section>
+    </div>
+
+    <section class="panel result-panel" id="resultBox" aria-labelledby="resultTitle" hidden>
+      <div class="panel-head">
+        <span class="panel-icon" aria-hidden="true">◈</span>
+        <div><h2 id="resultTitle" tabindex="-1">Analysis result</h2><p id="analysisTime"></p></div>
+      </div>
+      <div class="result">
+        <figure><img class="pic" id="origImg" alt="Original inspection photo"><figcaption>Original capture</figcaption></figure>
+        <figure><img class="pic" id="overImg" alt="Inspection photo with corrosion marked in red"><figcaption>Detected corrosion · red overlay</figcaption></figure>
+      </div>
+      <div class="reading">
+        <div><span class="note">Visible corroded area</span><strong id="pct">—</strong></div>
+        <p class="note">Percentage of the visible surface marked as corroded. Rust-coloured surfaces can trigger false positives. Review the image before accepting the result.</p>
+        <p class="note" id="qualityNote"></p>
+      </div>
+      <form class="save-form" id="saveForm">
+        <label>Zone <span class="required">*</span><input id="zone" placeholder="e.g. Tank A" maxlength="40" required></label>
+        <label>Notes<input id="notes" placeholder="Add an observation" maxlength="2000"></label>
+        <button id="saveBtn" class="primary" type="submit">Save inspection</button>
+      </form>
+      <p class="msg" id="saveMsg" role="status"></p>
+    </section>
+
+    <section class="panel records-panel" id="records" aria-labelledby="recordsTitle">
+      <div class="panel-head records-head">
+        <span class="panel-icon" aria-hidden="true">▤</span>
+        <div><h2 id="recordsTitle">Saved inspections</h2><p id="recordsCaption">Review previous captures and open printable reports.</p></div>
+        <div class="actions records-actions">
+          <label class="filter-label">Zone <input id="zoneFilter" placeholder="All zones"></label>
+          <button id="reportBtn">Open report <span aria-hidden="true">↗</span></button>
+        </div>
+      </div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Inspection records">
+        <table>
+          <thead><tr><th scope="col">Capture</th><th scope="col">Inspection ID</th><th scope="col">Captured at</th><th scope="col">Zone</th><th scope="col">Corrosion</th><th scope="col">Review status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p class="msg list-message" id="listMsg" role="status">Loading inspections…</p>
+    </section>
+  </main>
+
+  <dialog id="dlg" aria-labelledby="dTitle">
+    <div class="dialog-head">
+      <div><h2 id="dTitle"></h2><p class="note" id="dDetails"></p></div>
+      <button id="dClose" aria-label="Close review">×</button>
+    </div>
+    <div class="result">
+      <figure><img class="pic" id="dImg" alt="Original inspection photo"><figcaption>Original capture</figcaption></figure>
+      <figure><img class="pic" id="dOver" alt="Inspection photo with corrosion marked in red"><figcaption>Detected corrosion · red overlay</figcaption></figure>
+    </div>
+    <label class="review-comment">Reviewer comment <textarea id="dComment" rows="3" maxlength="1000"></textarea></label>
+    <div class="actions review-actions">
+      <button id="dAccept" class="primary">Accept</button>
+      <button id="dReject" class="danger">Reject</button>
+      <button id="dPending">Back to pending</button>
+    </div>
+    <p class="msg" id="dMsg" role="status"></p>
+  </dialog>
+</body>
+</html>
