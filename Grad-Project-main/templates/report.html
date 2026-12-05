@@ -81,6 +81,8 @@
         <figure><img class="pic" src="{{ r.overlay_url }}" alt="Inspection photo with corrosion marked in red"><figcaption>Detected corrosion · red overlay</figcaption></figure>
       </div>
       {% if r.findings %}<p><strong>Findings:</strong> {{ r.findings }}</p>{% endif %}
+      {% if r.ai_summary %}<p><strong>AI-generated summary (not verified):</strong> {{ r.ai_summary }}</p>{% endif %}
+      {% if r.ai_opinion %}<p><strong>AI second opinion on the photo (separate from the measurements, not verified):</strong> {{ r.ai_opinion }}</p>{% endif %}
       {% if r.notes %}<p><strong>Notes:</strong> {{ r.notes }}</p>{% endif %}
       {% if r.review_comment %}<p><strong>Reviewer comment:</strong> {{ r.review_comment }}</p>{% endif %}
     </article>

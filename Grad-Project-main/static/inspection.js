@@ -229,6 +229,8 @@ function openReview(item) {
   $("dImg").src = item.image_url;
   $("dOver").src = item.overlay_url;
   $("dComment").value = item.review_comment || "";
+  $("dSummary").textContent = item.ai_summary ? "AI-generated summary (check before use): " + item.ai_summary : "";
+  $("dOpinion").textContent = item.ai_opinion ? "AI second opinion on the photo (separate from the measurements, check before use): " + item.ai_opinion : "";
   setMsg($("dMsg"), "");
   $("dlg").showModal();
 }
@@ -248,6 +250,36 @@ async function review(status) {
     buttons.forEach(button => { button.disabled = false; });
   }
 }
+
+$("dOpinionBtn").addEventListener("click", async () => {
+  $("dOpinionBtn").disabled = true;
+  setMsg($("dMsg"), "Asking the AI service…");
+  try {
+    const result = await postJson("/api/inspections/" + current.id + "/ai-opinion", {});
+    current.ai_opinion = result.ai_opinion;
+    $("dOpinion").textContent = "AI second opinion on the photo (separate from the measurements, check before use): " + result.ai_opinion;
+    setMsg($("dMsg"), "");
+  } catch (error) {
+    setMsg($("dMsg"), error.message, "err");
+  } finally {
+    $("dOpinionBtn").disabled = false;
+  }
+});
+
+$("dSummaryBtn").addEventListener("click", async () => {
+  $("dSummaryBtn").disabled = true;
+  setMsg($("dMsg"), "Asking the AI service…");
+  try {
+    const result = await postJson("/api/inspections/" + current.id + "/ai-summary", {});
+    current.ai_summary = result.ai_summary;
+    $("dSummary").textContent = "AI-generated summary (check before use): " + result.ai_summary;
+    setMsg($("dMsg"), "");
+  } catch (error) {
+    setMsg($("dMsg"), error.message, "err");
+  } finally {
+    $("dSummaryBtn").disabled = false;
+  }
+});
 
 for (const [id, status] of Object.entries(reviewButtons)) {
   $(id).addEventListener("click", () => review(status));

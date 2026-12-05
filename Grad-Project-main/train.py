@@ -1,7 +1,7 @@
 """Week 3: first corrosion segmentation model (U-Net + pretrained ResNet34).
 
 Run:  python train.py
-Outputs in runs/unet_resnet34/: best_model.pt, training_log.csv, run_config.json
+Outputs in runs/blur_aug/: best_model.pt, training_log.csv, run_config.json
 """
 import csv
 import json
@@ -27,7 +27,7 @@ EPOCHS = 40
 LR = 3e-4
 THRESH = 0.5
 SEED = 42
-OUT_DIR = Path("runs/unet_resnet34")
+OUT_DIR = Path("runs/blur_aug")
 
 
 def seed_everything(seed):
@@ -37,8 +37,32 @@ def seed_everything(seed):
     torch.cuda.manual_seed_all(seed)
 
 
+DEGRADE = True   # make some training images softer, noisier or darker
+
+
+def degrade(img):
+    """Randomly make an image softer, noisier or darker. Only the image changes, never the mask."""
+    out = img
+    if random.random() < 0.5:                       # blur, or shrink-and-enlarge
+        if random.random() < 0.5:
+            k = random.choice([3, 5, 7, 9])
+            out = cv2.GaussianBlur(out, (k, k), 0)
+        else:
+            f = random.uniform(0.3, 0.8)
+            h, w = out.shape[:2]
+            small = cv2.resize(out, (max(8, int(w * f)), max(8, int(h * f))), interpolation=cv2.INTER_AREA)
+            out = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+    if random.random() < 0.3:                       # sensor noise
+        noise = np.random.normal(0, random.uniform(3, 12), out.shape)
+        out = np.clip(out.astype(np.float32) + noise, 0, 255).astype(np.uint8)
+    if random.random() < 0.3:                       # darker image
+        out = (255.0 * ((out.astype(np.float32) / 255.0) ** random.uniform(1.4, 2.5))).astype(np.uint8)
+    return out
+
+
 class CorrosionDataset(Dataset):
     def __init__(self, pairs, augment):
+        self.augment = augment
         # Resize once and keep in memory (fast epochs). Masks use NEAREST so
         # labels are never blended.
         self.images, self.masks = [], []
@@ -69,7 +93,10 @@ class CorrosionDataset(Dataset):
         return len(self.images)
 
     def __getitem__(self, i):
-        out = self.transform(image=self.images[i], mask=self.masks[i])
+        img = self.images[i]
+        if self.augment and DEGRADE:
+            img = degrade(img)
+        out = self.transform(image=img, mask=self.masks[i])
         return out["image"], out["mask"].float().unsqueeze(0)
 
 

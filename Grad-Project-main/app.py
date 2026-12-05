@@ -5,8 +5,10 @@ Files:  app.py (this file), robot.py (robot connection, mock for now),
         templates/index.html (the page), templates/report.html (printable report)
 Data:   inspections/inspections.db, inspections/images, inspections/results
 """
+import base64
 import csv
 import io
+import json
 import math
 import os
 import re
@@ -14,6 +16,8 @@ import shutil
 import sqlite3
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from contextlib import closing
 from datetime import datetime
@@ -165,9 +169,9 @@ def init_db():
         review_status TEXT DEFAULT 'pending',
         review_comment TEXT DEFAULT '', reviewed_at TEXT)""")
 
-    # older databases get the two new columns once
+    # older databases get the new columns once
     have = {r["name"] for r in fetch("PRAGMA table_info(inspections)")}
-    for column in ("findings", "severity"):
+    for column in ("findings", "severity", "ai_summary", "ai_opinion"):
         if column not in have:
             run(f"ALTER TABLE inspections ADD COLUMN {column} TEXT DEFAULT ''")
 
@@ -205,6 +209,98 @@ def load_model_in_background():
     except Exception as e:
         MODEL["state"] = "error"
         MODEL["error"] = str(e)
+
+
+# ---------- optional AI summary (Google Gemini API) ----------
+# The key is read from the GEMINI_API_KEY environment variable or gemini_key.txt.
+# NEVER write the key in this file, and add gemini_key.txt to .gitignore if using Git.
+# FREE-TIER WARNING: Google may use content sent through the free (unpaid) API to improve its products,
+# and people may read it. So by default only numbers are sent, never the photo.
+AI_MODEL = "gemini-3.5-flash-lite"     # check the current model name in Google AI Studio
+AI_SEND_IMAGE = False                  # True = also send the overlay photo (read the warning first)
+AI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+
+def get_key():
+    """Key from the GEMINI_API_KEY variable, or else from the file gemini_key.txt next to app.py."""
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key and Path("gemini_key.txt").exists():
+        key = Path("gemini_key.txt").read_text(encoding="utf-8").strip()
+    return key
+
+
+def ai_summary(found, image_path=None):
+    """Ask the Gemini API for a short paragraph. Raises RuntimeError with a plain message on any problem."""
+    key = get_key()
+    if not key:
+        raise RuntimeError("No API key. Set the GEMINI_API_KEY environment variable and restart the app.")
+    prompt = (
+        "Write ONE short paragraph (at most 110 words) for a corrosion inspection report, with three parts, "
+        "each starting with its label: 'Summary:', 'Observation:' and 'Suggested next check:'. "
+        "Use ONLY the measurements below. Do not state causes, depth, remaining life or safety conclusions, "
+        "and do not add any fact that is not listed. If the severity is 'none', say only that no significant "
+        "corrosion was detected: do not mention locations or patches. "
+        "The suggested next check must be generic, such as inspecting the marked area manually, never a repair "
+        "or safety instruction. End by saying the result needs human review.\n\n"
+        f"Corroded share of the visible surface: {found['percent']}%\n"
+        f"Separate patches: {found['patches']}\n"
+        f"Largest patch: {found['largest_percent']}% of the image\n"
+        f"Main location: {', '.join(found['locations']) or 'spread across the image'}\n"
+        f"Indicative severity: {found['severity']}\n")
+    parts = [{"text": prompt}]
+    if AI_SEND_IMAGE and image_path:
+        encoded = base64.b64encode(Path(image_path).read_bytes()).decode()
+        parts.insert(0, {"inline_data": {"mime_type": "image/jpeg", "data": encoded}})
+    body = json.dumps({"contents": [{"parts": parts}],
+                       "generationConfig": {"temperature": 0.2, "maxOutputTokens": 500}}).encode()
+    request_ = urllib.request.Request(AI_URL.format(model=AI_MODEL), data=body, method="POST",
+                                      headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    try:
+        with urllib.request.urlopen(request_, timeout=30) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as e:
+        hint = " The free limit may be used up, try again later." if e.code == 429 else ""
+        raise RuntimeError(f"The AI service answered with error {e.code}.{hint}")
+    except Exception:
+        raise RuntimeError("Could not reach the AI service. Check the internet connection.")
+    try:
+        text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
+    except (KeyError, IndexError, TypeError):
+        text = ""
+    if not text:
+        raise RuntimeError("The AI service returned no text.")
+    return text
+
+
+def ai_opinion(image_path):
+    """Ask Gemini to look at the photo itself. Shown as a separate opinion, never merged into the measurements."""
+    key = get_key()
+    if not key:
+        raise RuntimeError("No API key is set in this terminal (GEMINI_API_KEY).")
+    mime = "image/png" if Path(image_path).suffix.lower() == ".png" else "image/jpeg"
+    prompt = (
+        "This is a photo from an industrial tank inspection. In at most 60 words, say whether you see visible "
+        "signs of rust or corrosion, roughly where in the image, and how sure you are. Describe only what is "
+        "visible. Give no percentages, causes, depth, remaining life or safety conclusions. "
+        "If the picture is too dark or blurry to tell, say so."
+    )
+    encoded = base64.b64encode(Path(image_path).read_bytes()).decode()
+    parts = [{"inline_data": {"mime_type": mime, "data": encoded}}, {"text": prompt}]
+    body = json.dumps({"contents": [{"parts": parts}],
+                       "generationConfig": {"temperature": 0.2, "maxOutputTokens": 300}}).encode()
+    request_ = urllib.request.Request(AI_URL.format(model=AI_MODEL), data=body, method="POST",
+                                      headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    try:
+        with urllib.request.urlopen(request_, timeout=60) as response:
+            data = json.loads(response.read().decode())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"The AI service answered with error {e.code}.")
+    except (urllib.error.URLError, TimeoutError):
+        raise RuntimeError("Could not reach the AI service. Check the internet connection.")
+    try:
+        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+    except (KeyError, IndexError):
+        raise RuntimeError("The AI service sent an empty answer.")
 
 
 # ---------- report summary and CSV export ----------
@@ -429,6 +525,36 @@ def api_save():
     return jsonify(present(fetch("SELECT * FROM inspections WHERE id=?", (row_id,))[0]))
 
 
+@app.route("/api/inspections/<int:row_id>/ai-summary", methods=["POST"])
+def api_ai_summary(row_id):
+    rows = fetch("SELECT * FROM inspections WHERE id=?", (row_id,))
+    if not rows:
+        return jsonify({"error": "Inspection not found."}), 404
+    row = rows[0]
+    mask = cv2.imread(str(DATA / row["mask_file"]), cv2.IMREAD_GRAYSCALE)
+    if mask is None:
+        return jsonify({"error": "The saved mask file is missing."}), 500
+    try:
+        text = ai_summary(describe_mask(mask), DATA / row["overlay_file"])
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 502
+    run("UPDATE inspections SET ai_summary=? WHERE id=?", (text, row_id))
+    return jsonify({"ai_summary": text})
+
+
+@app.route("/api/inspections/<int:row_id>/ai-opinion", methods=["POST"])
+def api_ai_opinion(row_id):
+    rows = fetch("SELECT * FROM inspections WHERE id=?", (row_id,))
+    if not rows:
+        return jsonify({"error": "Inspection not found."}), 404
+    try:
+        text = ai_opinion(DATA / rows[0]["image_file"])
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 502
+    run("UPDATE inspections SET ai_opinion=? WHERE id=?", (text, row_id))
+    return jsonify({"ai_opinion": text})
+
+
 @app.route("/api/inspections/<int:row_id>/review", methods=["POST"])
 def api_review(row_id):
     body = request.get_json(silent=True) or {}
@@ -450,4 +576,4 @@ if __name__ == "__main__":
     threading.Thread(target=load_model_in_background, daemon=True).start()
     print("Open http://127.0.0.1:5000 in your browser (Ctrl+C to stop)")
     # host 127.0.0.1 = only this computer. There is no login, so do not open it to a network.
-    app.run(host="127.0.0.1", port=5000, debug=False)     
+    app.run(host="127.0.0.1", port=5000, debug=False)
