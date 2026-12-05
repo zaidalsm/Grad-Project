@@ -282,6 +282,7 @@ def ai_opinion(image_path):
         "This is a photo from an industrial tank inspection. In at most 60 words, say whether you see visible "
         "signs of rust or corrosion, roughly where in the image, and how sure you are. Describe only what is "
         "visible. Give no percentages, causes, depth, remaining life or safety conclusions. "
+        "Use cautious wording such as 'appears' or 'possible'; never use words like severe, extremely or certain. "
         "If the picture is too dark or blurry to tell, say so."
     )
     encoded = base64.b64encode(Path(image_path).read_bytes()).decode()
@@ -301,7 +302,6 @@ def ai_opinion(image_path):
         return data["candidates"][0]["content"]["parts"][0]["text"].strip()
     except (KeyError, IndexError):
         raise RuntimeError("The AI service sent an empty answer.")
-
 
 # ---------- report summary and CSV export ----------
 
