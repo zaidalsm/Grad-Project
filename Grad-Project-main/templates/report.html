@@ -32,6 +32,7 @@
   <main class="report">
     <nav class="actions report-nav" aria-label="Report actions">
       <a class="button" href="{{ url_for('index') }}">← Inspection console</a>
+      <a class="button" href="{{ url_for('export_csv', zone=zone) if zone else url_for('export_csv') }}">Download CSV</a>
       <button class="primary" type="button" onclick="window.print()">Print / Save as PDF</button>
     </nav>
     <header class="panel report-head">
@@ -46,6 +47,29 @@
       </div>
       <p class="note">Percentages describe the visible corroded area in each image. Depth, thickness and remaining service life require separate assessment. Rust-coloured surfaces can trigger false positives. Pending results are awaiting human review.</p>
     </header>
+    <section class="panel report-head">
+      <h2>Summary</h2>
+      <div class="metrics">
+        <div class="metric"><span>No corrosion</span><strong>{{ summary.severity['none'] }}</strong></div>
+        <div class="metric"><span>Low</span><strong>{{ summary.severity['low'] }}</strong></div>
+        <div class="metric"><span>Medium</span><strong>{{ summary.severity['medium'] }}</strong></div>
+        <div class="metric"><span>High</span><strong>{{ summary.severity['high'] }}</strong></div>
+      </div>
+      {% if summary.zones %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Zone</th><th scope="col">Inspections</th><th scope="col">Average</th><th scope="col">First</th><th scope="col">Latest</th><th scope="col">Change</th></tr></thead>
+          <tbody>
+            {% for z in summary.zones %}
+            <tr><td>{{ z.zone }}</td><td>{{ z.count }}</td><td>{{ z.average }}%</td><td>{{ z.first }}%</td><td>{{ z.latest }}%</td><td>{% if z.count > 1 %}{{ '%+.1f' % z.change }} points{% else %}–{% endif %}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="note">Change compares the first and the latest inspection of a zone. It is only meaningful if the photos were taken from similar positions and in similar light.</p>
+      {% endif %}
+      <p class="note">Indicative severity bands (share of the visible surface): {{ bands }}.</p>
+    </section>
     {% for r in rows %}
     <article class="panel report-record">
       <header>
@@ -56,6 +80,7 @@
         <figure><img class="pic" src="{{ r.image_url }}" alt="Original inspection photo"><figcaption>Original capture</figcaption></figure>
         <figure><img class="pic" src="{{ r.overlay_url }}" alt="Inspection photo with corrosion marked in red"><figcaption>Detected corrosion · red overlay</figcaption></figure>
       </div>
+      {% if r.findings %}<p><strong>Findings:</strong> {{ r.findings }}</p>{% endif %}
       {% if r.notes %}<p><strong>Notes:</strong> {{ r.notes }}</p>{% endif %}
       {% if r.review_comment %}<p><strong>Reviewer comment:</strong> {{ r.review_comment }}</p>{% endif %}
     </article>

@@ -125,11 +125,12 @@ async function analyse(blob, name) {
     $("overImg").src = result.overlay_url;
     $("pct").textContent = result.corrosion_percent + "%";
     $("analysisTime").textContent = "Processed in " + result.seconds + " s";
-        const quality = result.quality;
+    const quality = result.quality;
     $("qualityNote").textContent = quality
       ? "Image quality: sharpness " + quality.sharpness + ", brightness " + quality.brightness
         + (result.enhanced ? " · brightened before analysis" : "")
       : "";
+    $("findingsText").textContent = result.findings ? result.findings.text : "";
     $("resultBox").hidden = false;
     $("saveBtn").disabled = false;
     setMsg($("saveMsg"), "");

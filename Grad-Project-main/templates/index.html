@@ -17,6 +17,7 @@
     <nav aria-label="Workspace">
       <a class="nav-link active" href="#console"><span aria-hidden="true">⌖</span> Inspection console</a>
       <a class="nav-link" href="#records"><span aria-hidden="true">▤</span> Saved inspections</a>
+      <a class="nav-link" href="{{ url_for('overview') }}"><span aria-hidden="true">◧</span> Overview</a>
       <a class="nav-link" href="{{ url_for('report') }}"><span aria-hidden="true">↗</span> Reports</a>
     </nav>
     <div class="sidebar-foot">SURFACE INSPECTION</div>
@@ -98,6 +99,7 @@
         <div><span class="note">Visible corroded area</span><strong id="pct">—</strong></div>
         <p class="note">Percentage of the visible surface marked as corroded. Rust-coloured surfaces can trigger false positives. Review the image before accepting the result.</p>
         <p class="note" id="qualityNote"></p>
+        <p class="findings" id="findingsText"></p>
       </div>
       <form class="save-form" id="saveForm">
         <label>Zone <span class="required">*</span><input id="zone" placeholder="e.g. Tank A" maxlength="40" required></label>

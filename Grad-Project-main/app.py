@@ -5,6 +5,8 @@ Files:  app.py (this file), robot.py (robot connection, mock for now),
         templates/index.html (the page), templates/report.html (printable report)
 Data:   inspections/inspections.db, inspections/images, inspections/results
 """
+import csv
+import io
 import math
 import os
 import re
@@ -22,7 +24,7 @@ os.chdir(BASE)   # predict_one loads the model from a relative path
 
 import cv2
 import numpy as np
-from flask import Flask, abort, jsonify, render_template, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
 
 import predict_one
 import robot
@@ -61,6 +63,8 @@ def image_quality(img):
                          interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     return float(cv2.Laplacian(gray, cv2.CV_64F).var()), float(gray.mean())
+
+
 ENHANCE_DARK = True      # brighten dark images before the model sees them
 DARK_BELOW = 90.0        # images darker than this get enhanced (0-255)
 TARGET_BRIGHTNESS = 110  # how bright the enhanced image should be
@@ -78,6 +82,63 @@ def enhance_dark(img):
         table = ((np.arange(256) / 255.0) ** gamma * 255).astype("uint8")
         out = cv2.LUT(out, table)
     return out
+
+
+# ---------- findings (rule-based report text) ----------
+# The report text is built from measurements of the mask. No external service is used.
+# The severity bands are INDICATIVE defaults. Agree the real ones with your supervisor.
+SEVERITY_BANDS = ((5.0, "low"), (20.0, "medium"))   # percent of the image; above the last = "high"
+NO_CORROSION_BELOW = 0.5     # below this percent: "no significant corrosion"
+MIN_PATCH_PERCENT = 0.1      # patches smaller than this percent of the image are not counted
+LOCATION_MIN_SHARE = 0.25    # a grid cell is named if it holds at least this share of the corrosion
+GRID_NAMES = (("upper left", "upper centre", "upper right"),
+              ("middle left", "centre", "middle right"),
+              ("lower left", "lower centre", "lower right"))
+
+
+def describe_mask(mask):
+    """Measure the corrosion mask and return {percent, patches, largest_percent, locations, severity, text}."""
+    bad = (mask > 0).astype(np.uint8)
+    h, w = bad.shape
+    total = float(bad.sum())
+    pct = 100 * total / (h * w)
+
+    _, _, stats, _ = cv2.connectedComponentsWithStats(bad, connectivity=8)
+    min_pixels = h * w * MIN_PATCH_PERCENT / 100
+    areas = [int(a) for a in stats[1:, cv2.CC_STAT_AREA] if a >= min_pixels]
+    largest = 100 * max(areas) / (h * w) if areas else 0.0
+
+    shares = []
+    if total > 0:
+        for r in range(3):
+            for c in range(3):
+                cell = bad[r * h // 3:(r + 1) * h // 3, c * w // 3:(c + 1) * w // 3]
+                shares.append((cell.sum() / total, GRID_NAMES[r][c]))
+    shares.sort(reverse=True)
+    places = [name for share, name in shares[:2] if share >= LOCATION_MIN_SHARE]
+
+    if pct < NO_CORROSION_BELOW:
+        severity = "none"
+    else:
+        severity = "high"
+        for limit, name in SEVERITY_BANDS:
+            if pct < limit:
+                severity = name
+                break
+
+    if severity == "none":
+        text = f"No significant corrosion was detected in this image ({pct:.1f}% of the visible surface)."
+    else:
+        if areas:
+            spread = f"in {len(areas)} separate patch{'es' if len(areas) != 1 else ''}"
+            detail = f" The largest patch covers {largest:.1f}%."
+        else:
+            spread, detail = "as scattered small spots", ""
+        where = f" It is concentrated mainly in the {' and '.join(places)}." if places else " It is spread across the image."
+        text = (f"Corrosion covers {pct:.1f}% of the visible surface {spread}.{detail}{where} "
+                f"Indicative severity: {severity}. Manual review is recommended.")
+    return {"percent": round(pct, 1), "patches": len(areas), "largest_percent": round(largest, 1),
+            "locations": places, "severity": severity, "text": text}
 
 
 # ---------- database (sqlite3 is built into Python) ----------
@@ -104,12 +165,23 @@ def init_db():
         review_status TEXT DEFAULT 'pending',
         review_comment TEXT DEFAULT '', reviewed_at TEXT)""")
 
+    # older databases get the two new columns once
+    have = {r["name"] for r in fetch("PRAGMA table_info(inspections)")}
+    for column in ("findings", "severity"):
+        if column not in have:
+            run(f"ALTER TABLE inspections ADD COLUMN {column} TEXT DEFAULT ''")
+
 
 def present(row):
     """Add the fields the page needs."""
     row["image_url"] = "/files/" + row["image_file"]
     row["overlay_url"] = "/files/" + row["overlay_file"]
     row["corrosion_percent"] = round(100 * row["corrosion_ratio"], 1)
+    if not row.get("findings") and row.get("mask_file"):   # inspections saved before this feature
+        mask = cv2.imread(str(DATA / row["mask_file"]), cv2.IMREAD_GRAYSCALE)
+        if mask is not None:
+            found = describe_mask(mask)
+            row["findings"], row["severity"] = found["text"], found["severity"]
     return row
 
 
@@ -135,11 +207,70 @@ def load_model_in_background():
         MODEL["error"] = str(e)
 
 
+# ---------- report summary and CSV export ----------
+
+def bands_text():
+    """The severity bands, written out so the report shows exactly which limits were used."""
+    parts = [f"under {NO_CORROSION_BELOW:g}%: none"]
+    start = NO_CORROSION_BELOW
+    for limit, name in SEVERITY_BANDS:
+        parts.append(f"{start:g}% to under {limit:g}%: {name}")
+        start = limit
+    parts.append(f"{start:g}% and above: high")
+    return "; ".join(parts)
+
+
+def summarise(rows):
+    """Counts by severity, and one line per zone (rows must be in saved order)."""
+    severity = {"none": 0, "low": 0, "medium": 0, "high": 0}
+    by_zone = {}
+    for r in rows:
+        if r.get("severity") in severity:
+            severity[r["severity"]] += 1
+        by_zone.setdefault(r["zone"], []).append(r["corrosion_percent"])
+    zones = [{"zone": z, "count": len(v), "average": round(sum(v) / len(v), 1),
+              "first": v[0], "latest": v[-1], "change": round(v[-1] - v[0], 1)}
+             for z, v in sorted(by_zone.items())]
+    return {"severity": severity, "zones": zones}
+
+
+def csv_safe(value):
+    """Stop spreadsheet programs from running text that starts with = + - @ as a formula."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+@app.route("/export.csv")
+def export_csv():
+    zone = request.args.get("zone", "").strip()
+    sql = "SELECT * FROM inspections" + (" WHERE zone=?" if zone else "") + " ORDER BY id"
+    rows = [present(r) for r in fetch(sql, (zone,) if zone else ())]
+    columns = ["code", "date", "time", "zone", "corrosion_percent", "severity", "review_status",
+               "review_comment", "notes", "findings", "model"]
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(columns)
+    for r in rows:
+        writer.writerow([csv_safe(r.get(c)) for c in columns])
+    return Response("\ufeff" + out.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=inspections.csv"})
+
+
 # ---------- pages and files ----------
 
 @app.route("/")
 def index():
     return render_template("index.html")
+
+
+@app.route("/overview")
+def overview():
+    rows = [present(r) for r in fetch("SELECT * FROM inspections ORDER BY id")]
+    counts = {s: sum(1 for r in rows if r["review_status"] == s) for s in REVIEW_STATES}
+    summary = summarise(rows)
+    top = max([z["average"] for z in summary["zones"]] or [1]) or 1   # longest bar = highest average
+    return render_template("overview.html", counts=counts, summary=summary, total=len(rows),
+                           bands=bands_text(), model=model_name(), top=top)
 
 
 @app.route("/files/<path:name>")
@@ -164,7 +295,8 @@ def report():
     rows = [present(r) for r in fetch(sql + " ORDER BY id", args)]
     counts = {s: sum(1 for r in rows if r["review_status"] == s) for s in REVIEW_STATES}
     return render_template("report.html", rows=rows, counts=counts, model=model_name(),
-                           generated=datetime.now().strftime("%Y-%m-%d %H:%M"))
+                           generated=datetime.now().strftime("%Y-%m-%d %H:%M"),
+                           summary=summarise(rows), bands=bands_text(), zone=zone)
 
 
 # ---------- robot ----------
@@ -233,6 +365,7 @@ def api_analyze():
 
     cv2.imwrite(str(TMP / f"{token}_overlay.jpg"), result["overlay"], [cv2.IMWRITE_JPEG_QUALITY, 90])
     cv2.imwrite(str(TMP / f"{token}_mask.png"), result["mask"])
+    findings = describe_mask(result["mask"])
     return jsonify({
         "token": token,
         "corrosion_ratio": result["corrosion_ratio"],
@@ -240,6 +373,7 @@ def api_analyze():
         "seconds": round(seconds, 2),
         "quality": quality,
         "enhanced": enhanced,
+        "findings": findings,
         "image_url": f"/files/tmp/{token}.jpg",
         "overlay_url": f"/files/tmp/{token}_overlay.jpg",
     })
@@ -258,6 +392,7 @@ def api_save():
     token = str(body.get("token", ""))
     zone = str(body.get("zone", "")).strip()[:40]
     notes = str(body.get("notes", "")).strip()[:2000]
+
     if not TOKEN_RE.match(token):
         return jsonify({"error": "Capture and analyse an image first."}), 400
     if not zone:
@@ -270,11 +405,14 @@ def api_save():
 
     mask = cv2.imread(str(tmp["mask"]), cv2.IMREAD_GRAYSCALE)
     ratio = float((mask > 0).mean())    # recomputed here, never trusted from the browser
+    findings = describe_mask(mask)
     now = datetime.now()
     row_id = run("""INSERT INTO inspections
-        (date, time, zone, notes, corrosion_ratio, model, image_file, overlay_file, mask_file)
-        VALUES (?,?,?,?,?,?,'','','')""",
-                 (now.strftime("%Y-%m-%d"), now.strftime("%H:%M:%S"), zone, notes, ratio, model_name()))
+        (date, time, zone, notes, corrosion_ratio, model, findings, severity,
+         image_file, overlay_file, mask_file)
+        VALUES (?,?,?,?,?,?,?,?,'','','')""",
+                 (now.strftime("%Y-%m-%d"), now.strftime("%H:%M:%S"), zone, notes, ratio, model_name(),
+                  findings["text"], findings["severity"]))
     code = f"INSP-{row_id:04d}"
     names = {"image_file": f"images/{code}.jpg",
              "overlay_file": f"results/{code}_overlay.jpg",
@@ -312,4 +450,4 @@ if __name__ == "__main__":
     threading.Thread(target=load_model_in_background, daemon=True).start()
     print("Open http://127.0.0.1:5000 in your browser (Ctrl+C to stop)")
     # host 127.0.0.1 = only this computer. There is no login, so do not open it to a network.
-    app.run(host="127.0.0.1", port=5000, debug=False)
+    app.run(host="127.0.0.1", port=5000, debug=False)     
