@@ -18,6 +18,7 @@
       <a class="nav-link active" href="#console"><span aria-hidden="true">⌖</span> Inspection console</a>
       <a class="nav-link" href="#records"><span aria-hidden="true">▤</span> Saved inspections</a>
       <a class="nav-link" href="{{ url_for('overview') }}"><span aria-hidden="true">◧</span> Overview</a>
+      <a class="nav-link" href="{{ url_for('runs_page') }}"><span aria-hidden="true">≡</span> Runs</a>
       <a class="nav-link" href="{{ url_for('report') }}"><span aria-hidden="true">↗</span> Reports</a>
     </nav>
     <div class="sidebar-foot">SURFACE INSPECTION</div>
@@ -74,6 +75,15 @@
           <div><h2 id="robotTitle">Robot control</h2><p>Manual movement commands</p></div>
         </div>
         <div class="banner" id="mockBanner" hidden><strong>Simulation mode</strong><span>Commands are logged. Physical movement is disabled.</span></div>
+        <div class="distance" id="distBox">
+          <div class="distance-row"><span>Distance ahead</span><strong id="distValue">--</strong></div>
+          <div class="distance-bar"><div id="distFill"></div></div>
+          <p class="note" id="distNote"></p>
+        </div>
+        <div class="robot-log">
+          <div class="distance-row"><span>Recent robot activity</span><a href="/robot-log.csv">Download log (CSV)</a></div>
+          <ul class="log-list" id="logList"></ul>
+        </div>
         <div class="dpad" aria-label="Movement controls">
           <button class="forward" data-cmd="forward" aria-label="Forward" title="Forward">↑</button>
           <button class="left" data-cmd="left" aria-label="Left" title="Left">←</button>
@@ -100,6 +110,20 @@
         <p class="note">Percentage of the visible surface marked as corroded. Rust-coloured surfaces can trigger false positives. Review the image before accepting the result.</p>
         <p class="note" id="qualityNote"></p>
         <p class="findings" id="findingsText"></p>
+      </div>
+      <div class="run-box" id="runBox">
+        <div class="distance-row"><span>Inspection run</span><strong id="runState">None</strong></div>
+        <div class="run-actions">
+          <input id="runName" placeholder="Run name, e.g. Tank A test 1" maxlength="60">
+          <button id="runStartBtn" type="button">Start run</button>
+          <button id="runEndBtn" type="button" hidden>End run</button>
+          <a id="runReport" href="#" target="_blank" rel="noopener" hidden>Open run report</a>
+        </div>
+        <div class="run-actions">
+          <select id="runPick"><option value="">Choose a past run</option></select>
+          <button id="runOpenBtn" type="button">Open run report</button>
+        </div>
+        <p class="note" id="runMsg"></p>
       </div>
       <form class="save-form" id="saveForm">
         <label>Zone <span class="required">*</span><input id="zone" placeholder="e.g. Tank A" maxlength="40" required></label>

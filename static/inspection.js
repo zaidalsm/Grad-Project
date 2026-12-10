@@ -32,6 +32,43 @@ function setStatus(id, label, state = "", detail = "") {
   pill.title = detail;
 }
 
+async function refreshLog() {
+  try {
+    const rows = await api("/api/robot-log");
+    const list = $("logList");
+    list.textContent = "";
+    if (!rows.length) {
+      const empty = document.createElement("li");
+      empty.textContent = "No activity yet.";
+      list.appendChild(empty);
+      return;
+    }
+    for (const r of rows) {
+      const li = document.createElement("li");
+      li.textContent = r.time + "  " + r.cmd + (r.kind !== "command" ? " (" + r.kind + ")" : "")
+        + (r.distance_cm ? "  " + r.distance_cm + " cm" : "");
+      list.appendChild(li);
+    }
+  } catch (error) {
+    // the status pill already shows server problems
+  }
+}
+
+function showDistance(robot) {
+  const d = robot.distance_cm;
+  $("distBox").className = "distance " + (robot.distance_state || "unknown");
+  if (d === null || d === undefined) {
+    $("distValue").textContent = "--";
+    $("distFill").style.width = "0%";
+    $("distNote").textContent = "No distance reading from the robot.";
+    return;
+  }
+  $("distValue").textContent = d.toFixed(1) + " cm";
+  $("distFill").style.width = Math.max(0, Math.min(100, d)) + "%";
+  const notes = {ok: "Clear ahead.", warning: "Obstacle close: slow down.", stop: "Too close: forward is blocked."};
+  $("distNote").textContent = (notes[robot.distance_state] || "") + (robot.simulated ? " (simulated value, no real sensor)" : "");
+}
+
 async function refreshStatus() {
   try {
     const {robot, model} = await api("/api/status");
@@ -41,22 +78,89 @@ async function refreshStatus() {
     $("lastCmd").textContent = robot.last_command
       ? "Last command: " + robot.last_command + " · " + robot.last_time
       : "No commands sent yet.";
+    showDistance(robot);
+    refreshLog();
+    refreshRun();
   } catch (error) {
     setStatus("robotPill", "Server unreachable", "bad");
     setStatus("modelPill", "Model: unavailable");
   }
 }
 
-document.querySelectorAll("[data-cmd]").forEach(button => {
-  button.addEventListener("click", async () => {
-    try {
-      const result = await postJson("/api/command", {cmd: button.dataset.cmd});
-      setMsg($("cmdMsg"), "Sent: " + result.cmd + " (" + result.mode + ")", "ok");
-    } catch (error) {
-      setMsg($("cmdMsg"), error.message, "err");
-    }
+// ---- Hold-to-move, keyboard control and automatic stop ----
+let holdCmd = null;       // the movement command currently held down
+let holdTimer = null;     // repeats the command while it is held
+
+async function sendCommand(cmd) {
+  try {
+    const result = await postJson("/api/command", {cmd: cmd});
+    setMsg($("cmdMsg"), "Sent: " + result.cmd + " (" + result.mode + ")", "ok");
+    return true;
+  } catch (error) {
+    setMsg($("cmdMsg"), error.message, "err");
+    return false;
+  } finally {
     refreshStatus();
-  });
+  }
+}
+
+function endHold(sendStop) {
+  clearInterval(holdTimer);
+  holdTimer = null;
+  const wasHolding = holdCmd !== null;
+  holdCmd = null;
+  if (sendStop && wasHolding) sendCommand("stop");
+}
+
+async function beginHold(cmd) {
+  endHold(false);
+  if (cmd === "stop") {
+    await sendCommand("stop");
+    return;
+  }
+  holdCmd = cmd;
+  const ok = await sendCommand(cmd);
+  if (holdCmd !== cmd) return;                 // released while waiting
+  if (!ok) { holdCmd = null; return; }         // refused or failed: nothing to hold
+  holdTimer = setInterval(async () => {        // the robot stops by itself if the repeats stop
+    if (holdCmd !== cmd) return;
+    const again = await sendCommand(cmd);
+    if (!again && holdCmd === cmd) endHold(true);
+  }, 500);
+}
+
+document.querySelectorAll("[data-cmd]").forEach(button => {
+  button.addEventListener("pointerdown", () => beginHold(button.dataset.cmd));
+  for (const name of ["pointerup", "pointerleave", "pointercancel"]) {
+    button.addEventListener(name, () => endHold(true));
+  }
+});
+
+const KEY_COMMANDS = {w: "forward", arrowup: "forward", s: "back", arrowdown: "back",
+                      a: "left", arrowleft: "left", d: "right", arrowright: "right"};
+
+document.addEventListener("keydown", event => {
+  if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target.closest("input, textarea, select") || $("dlg").open) return;
+  const key = event.key.toLowerCase();
+  if (key === " ") { event.preventDefault(); endHold(false); beginHold("stop"); return; }
+  const cmd = KEY_COMMANDS[key];
+  if (!cmd) return;
+  event.preventDefault();
+  beginHold(cmd);
+});
+
+document.addEventListener("keyup", event => {
+  if (KEY_COMMANDS[event.key.toLowerCase()] === holdCmd) endHold(true);
+});
+
+// Page hidden, window unfocused or page closed: stop at once.
+window.addEventListener("blur", () => endHold(true));
+document.addEventListener("visibilitychange", () => { if (document.hidden) endHold(true); });
+window.addEventListener("pagehide", () => {
+  if (holdCmd !== null) {
+    navigator.sendBeacon("/api/command", new Blob([JSON.stringify({cmd: "stop"})], {type: "application/json"}));
+  }
 });
 
 function displayCamera(active) {
@@ -154,6 +258,7 @@ $("saveForm").addEventListener("submit", async event => {
   try {
     const record = await postJson("/api/inspections", {token, zone: $("zone").value, notes: $("notes").value});
     setMsg($("saveMsg"), "Saved as " + record.code, "ok");
+    refreshRun();
     token = null;
     $("notes").value = "";
     loadList();
@@ -222,10 +327,85 @@ $("reportBtn").addEventListener("click", () => {
   window.open("/report" + (zone ? "?zone=" + encodeURIComponent(zone) : ""), "_blank", "noopener");
 });
 
+async function loadRuns() {
+  if (document.activeElement === $("runPick")) return;
+  try {
+    const runs = await api("/api/runs");
+    const pick = $("runPick");
+    const keep = pick.value;
+    pick.textContent = "";
+    const first = document.createElement("option");
+    first.value = "";
+    first.textContent = runs.length ? "Choose a past run" : "No runs yet";
+    pick.appendChild(first);
+    for (const r of runs) {
+      const option = document.createElement("option");
+      option.value = r.id;
+      option.textContent = r.name + " (" + r.count + " saved" + (r.ended ? "" : ", active") + ") " + r.started.slice(0, 10);
+      pick.appendChild(option);
+    }
+    pick.value = keep;
+  } catch (error) {
+    // server problems already show in the status pill
+  }
+}
+
+$("runOpenBtn").addEventListener("click", () => {
+  if (!$("runPick").value) {
+    setMsg($("runMsg"), "Choose a run first.", "err");
+    return;
+  }
+  window.open("/report?run=" + encodeURIComponent($("runPick").value), "_blank", "noopener");
+});
+
+async function refreshRun() {
+  loadRuns();
+  try {
+    const data = await api("/api/run");
+    const active = data.run;
+    $("runState").textContent = active ? active.name + " (" + data.count + " saved)" : "None";
+    $("runName").hidden = !!active;
+    $("runStartBtn").hidden = !!active;
+    $("runEndBtn").hidden = !active;
+    $("runReport").hidden = !active;
+    if (active) $("runReport").href = "/report?run=" + active.id;
+  } catch (error) {
+    $("runState").textContent = "unknown";
+    $("runMsg").textContent = "Could not read the run state: " + error.message;
+  }
+}
+
+$("runStartBtn").addEventListener("click", async () => {
+  try {
+    await postJson("/api/run/start", {name: $("runName").value});
+    $("runName").value = "";
+    setMsg($("runMsg"), "Run started. New inspections are added to it.", "ok");
+  } catch (error) {
+    setMsg($("runMsg"), error.message, "err");
+  }
+  refreshRun();
+});
+
+$("runEndBtn").addEventListener("click", async () => {
+  try {
+    await postJson("/api/run/end", {});
+    setMsg($("runMsg"), "Run ended.", "ok");
+  } catch (error) {
+    setMsg($("runMsg"), error.message, "err");
+  }
+  refreshRun();
+});
+
+refreshRun();
+window.addEventListener("pageshow", () => refreshRun());
+
 function openReview(item) {
   current = item;
   $("dTitle").textContent = item.code;
   $("dDetails").textContent = "Zone " + item.zone + " · " + item.corrosion_percent + "% visible corrosion";
+    if (item.distance_cm) {
+    $("dDetails").textContent += " | Distance ahead when saved: " + item.distance_cm + " cm" + (item.robot_mode === "mock" ? " (simulated)" : "");
+  }
   $("dImg").src = item.image_url;
   $("dOver").src = item.overlay_url;
   $("dComment").value = item.review_comment || "";
@@ -291,4 +471,4 @@ $("dlg").addEventListener("cancel", event => {
 
 refreshStatus();
 loadList();
-setInterval(refreshStatus, 3000);
+setInterval(refreshStatus, 1500);

@@ -31,7 +31,16 @@
 <body>
   <main class="report">
     <nav class="actions report-nav" aria-label="Report actions">
-      <a class="button" href="{{ url_for('index') }}">← Inspection console</a>
+      <a class="button" href="{{ url_for('index') }}" onclick="return goBack(event)">← Back</a>
+      <script>
+        function goBack(event) {
+          event.preventDefault();
+          if (history.length > 1) { history.back(); return false; }
+          window.close();
+          setTimeout(function () { window.location.href = "{{ url_for('index') }}"; }, 200);
+          return false;
+        }
+      </script>
       <a class="button" href="{{ url_for('export_csv', zone=zone) if zone else url_for('export_csv') }}">Download CSV</a>
       <button class="primary" type="button" onclick="window.print()">Print / Save as PDF</button>
     </nav>
@@ -81,6 +90,8 @@
         <figure><img class="pic" src="{{ r.overlay_url }}" alt="Inspection photo with corrosion marked in red"><figcaption>Detected corrosion · red overlay</figcaption></figure>
       </div>
       {% if r.findings %}<p><strong>Findings:</strong> {{ r.findings }}</p>{% endif %}
+      {% if r.distance_cm %}<p><strong>Distance ahead when saved:</strong> {{ r.distance_cm }} cm{% if r.robot_mode == "mock" %} (simulated, not a real measurement){% endif %}</p>{% endif %}
+      {% if r.run_id %}<p><strong>Run:</strong> {{ run_name(r.run_id) }}</p>{% endif %}
       {% if r.ai_summary %}<p><strong>AI-generated summary (not verified):</strong> {{ r.ai_summary }}</p>{% endif %}
       {% if r.ai_opinion %}<p><strong>AI second opinion on the photo (separate from the measurements, not verified):</strong> {{ r.ai_opinion }}</p>{% endif %}
       {% if r.notes %}<p><strong>Notes:</strong> {{ r.notes }}</p>{% endif %}

@@ -8,6 +8,7 @@ app.py and the web page use only two things from this file:
     send_command(cmd)   and   status()
 """
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,6 +31,26 @@ VALID_COMMANDS = ("forward", "back", "left", "right", "stop")
 
 _last = {"cmd": None, "time": None}
 _sim = {"distance": 80.0}              # simulated distance, mock mode only
+
+on_event = None                        # app.py sets this to write the run log: on_event(kind, cmd, distance, detail)
+_notified = {"key": None, "t": 0.0}
+
+
+def _notify(kind, cmd, distance, detail=""):
+    """Tell app.py what happened. Repeats of a held movement command are skipped, so the log stays readable."""
+    if on_event is None:
+        return
+    key = (kind, cmd)
+    now = time.monotonic()
+    repeat = key == _notified["key"] and now - _notified["t"] < 2.0 and kind == "command" and cmd != "stop"
+    _notified["t"] = now
+    if repeat:
+        return
+    _notified["key"] = key
+    try:
+        on_event(kind, cmd, distance, detail)
+    except Exception as e:             # logging must never stop the robot
+        print(f"[robot] log error: {e}")
 
 
 def _now():
@@ -71,12 +92,18 @@ def send_command(cmd):
     if cmd not in VALID_COMMANDS:
         raise ValueError(f"Unknown command: {cmd}")
 
+    distance = None
     if cmd == "forward":
         distance = _read_distance()
         if distance is None and BLOCK_WHEN_UNKNOWN:
+            _notify("refused", cmd, None, "no distance reading")
             raise ValueError("Forward refused: no distance reading available.")
         if distance is not None and distance <= STOP_DISTANCE_CM:
-            raise ValueError(f"Forward refused: obstacle at {distance} cm (limit {STOP_DISTANCE_CM} cm).")
+            message = f"Forward refused: obstacle at {distance} cm (limit {STOP_DISTANCE_CM} cm)."
+            _notify("refused", cmd, distance, message)
+            raise ValueError(message)
+    elif MODE == "mock":
+        distance = _read_distance()
 
     if MODE == "mock":
         if cmd == "forward":
@@ -88,10 +115,12 @@ def send_command(cmd):
         try:
             _get_json(MOVE_PATH, {"dir": cmd, "speed": DEFAULT_SPEED})
         except (urllib.error.URLError, TimeoutError, OSError) as e:
+            _notify("error", cmd, distance, str(e))
             raise RuntimeError(f"Could not reach the robot at {ESP32_URL}: {e}")
 
     _last["cmd"] = cmd
     _last["time"] = _now()
+    _notify("command", cmd, distance)
     return {"ok": True, "cmd": cmd, "mode": MODE}
 
 

@@ -163,3 +163,21 @@ dialog::backdrop { background: #112820b0; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
 }
+
+.distance { margin: 12px 0; padding: 12px 14px; border: 1px solid #d9e2dd; border-radius: 12px; background: #fff; }
+.distance-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; }
+.distance-row strong { font-size: 20px; }
+.distance-bar { height: 10px; border-radius: 999px; background: #e6ece9; margin-top: 8px; overflow: hidden; }
+.distance-bar > div { height: 100%; width: 0; background: #2f8f5b; transition: width .3s, background .3s; }
+.distance.warning .distance-bar > div { background: #d9a21b; }
+.distance.stop .distance-bar > div { background: #c0392b; }
+.distance.stop .distance-row strong { color: #c0392b; }
+.dpad button { touch-action: none; user-select: none; }
+
+.robot-log { margin: 12px 0; padding: 12px 14px; border: 1px solid #d9e2dd; border-radius: 12px; background: #fff; font-size: 13px; }
+.log-list { list-style: none; margin: 8px 0 0; padding: 0; font-family: ui-monospace, Consolas, monospace; font-size: 12px; max-height: 150px; overflow-y: auto; }
+.log-list li { padding: 2px 0; border-bottom: 1px dashed #e6ece9; }
+
+.run-box { margin: 12px 0; padding: 12px 14px; border: 1px solid #d9e2dd; border-radius: 12px; background: #fff; font-size: 14px; }
+.run-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+.run-actions input { flex: 1 1 200px; }

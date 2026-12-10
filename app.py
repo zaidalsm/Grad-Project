@@ -28,7 +28,7 @@ os.chdir(BASE)   # predict_one loads the model from a relative path
 
 import cv2
 import numpy as np
-from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
 
 import predict_one
 import robot
@@ -171,7 +171,7 @@ def init_db():
 
     # older databases get the new columns once
     have = {r["name"] for r in fetch("PRAGMA table_info(inspections)")}
-    for column in ("findings", "severity", "ai_summary", "ai_opinion"):
+    for column in ("findings", "severity", "ai_summary", "ai_opinion", "distance_cm", "robot_mode", "run_id"):
         if column not in have:
             run(f"ALTER TABLE inspections ADD COLUMN {column} TEXT DEFAULT ''")
 
@@ -303,6 +303,7 @@ def ai_opinion(image_path):
     except (KeyError, IndexError):
         raise RuntimeError("The AI service sent an empty answer.")
 
+
 # ---------- report summary and CSV export ----------
 
 def bands_text():
@@ -342,7 +343,7 @@ def export_csv():
     sql = "SELECT * FROM inspections" + (" WHERE zone=?" if zone else "") + " ORDER BY id"
     rows = [present(r) for r in fetch(sql, (zone,) if zone else ())]
     columns = ["code", "date", "time", "zone", "corrosion_percent", "severity", "review_status",
-               "review_comment", "notes", "findings", "model"]
+               "review_comment", "notes", "findings", "model", "distance_cm", "robot_mode", "run_id"]
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(columns)
@@ -387,6 +388,10 @@ def report():
     if zone:
         where.append("zone=?")
         args.append(zone)
+    run_id = request.args.get("run", type=int)
+    if run_id:
+        where.append("run_id=?")
+        args.append(str(run_id))
     sql = "SELECT * FROM inspections" + (" WHERE " + " AND ".join(where) if where else "")
     rows = [present(r) for r in fetch(sql + " ORDER BY id", args)]
     counts = {s: sum(1 for r in rows if r["review_status"] == s) for s in REVIEW_STATES}
@@ -396,6 +401,38 @@ def report():
 
 
 # ---------- robot ----------
+def init_log():
+    run("""CREATE TABLE IF NOT EXISTS robot_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        date TEXT, time TEXT, kind TEXT, cmd TEXT, distance_cm TEXT, mode TEXT, detail TEXT)""")
+
+
+def log_event(kind, cmd, distance, detail=""):
+    now = datetime.now()
+    run("INSERT INTO robot_log (date, time, kind, cmd, distance_cm, mode, detail) VALUES (?,?,?,?,?,?,?)",
+        (now.strftime("%Y-%m-%d"), now.strftime("%H:%M:%S"), kind, cmd,
+         "" if distance is None else str(distance), robot.MODE, detail))
+
+
+robot.on_event = log_event
+
+
+@app.route("/api/robot-log")
+def api_robot_log():
+    return jsonify(fetch("SELECT * FROM robot_log ORDER BY id DESC LIMIT 10"))
+
+
+@app.route("/robot-log.csv")
+def robot_log_csv():
+    columns = ["date", "time", "kind", "cmd", "distance_cm", "mode", "detail"]
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(columns)
+    for r in fetch("SELECT * FROM robot_log ORDER BY id"):
+        writer.writerow([csv_safe(r.get(c)) for c in columns])
+    return Response("\ufeff" + out.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=robot_log.csv"})
+
 
 @app.route("/api/status")
 def api_status():
@@ -477,6 +514,87 @@ def api_analyze():
 
 # ---------- inspections ----------
 
+def init_runs():
+    run("""CREATE TABLE IF NOT EXISTS runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT, started TEXT, ended TEXT DEFAULT '')""")
+
+
+def active_run():
+    rows = fetch("SELECT * FROM runs WHERE ended='' ORDER BY id DESC LIMIT 1")
+    return rows[0] if rows else None
+
+
+def run_name(run_id):
+    rows = fetch("SELECT name FROM runs WHERE id=?", (run_id,))
+    return rows[0]["name"] if rows else ""
+
+
+app.jinja_env.globals["run_name"] = run_name
+
+
+@app.route("/runs")
+def runs_page():
+    items = fetch("SELECT * FROM runs ORDER BY id DESC")
+    for r in items:
+        rows = fetch("SELECT corrosion_ratio, review_status FROM inspections WHERE run_id=?", (str(r["id"]),))
+        r["count"] = len(rows)
+        r["average"] = round(100 * sum(x["corrosion_ratio"] for x in rows) / len(rows), 1) if rows else None
+        r["highest"] = round(100 * max(x["corrosion_ratio"] for x in rows), 1) if rows else None
+        for state in REVIEW_STATES:
+            r[state] = sum(1 for x in rows if x["review_status"] == state)
+    return render_template("runs.html", runs=items, model=model_name())
+
+
+@app.route("/runs/end", methods=["POST"])
+def runs_end():
+    if active_run():
+        run("UPDATE runs SET ended=? WHERE ended=''", (datetime.now().strftime("%Y-%m-%d %H:%M:%S"),))
+    return redirect(url_for("runs_page"))
+
+
+@app.route("/api/runs")
+def api_runs():
+    return jsonify(fetch("""SELECT r.id, r.name, r.started, r.ended,
+        (SELECT COUNT(*) FROM inspections i WHERE i.run_id = CAST(r.id AS TEXT)) AS count
+        FROM runs r ORDER BY r.id DESC LIMIT 50"""))
+
+
+@app.after_request
+def no_cache_for_api(response):
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/api/run")
+def api_run():
+    current_run = active_run()
+    count = 0
+    if current_run:
+        count = fetch("SELECT COUNT(*) AS n FROM inspections WHERE run_id=?", (str(current_run["id"]),))[0]["n"]
+    return jsonify({"run": current_run, "count": count})
+
+
+@app.route("/api/run/start", methods=["POST"])
+def api_run_start():
+    name = str((request.get_json(silent=True) or {}).get("name", "")).strip()[:60]
+    if not name:
+        return jsonify({"error": "Enter a name for the run."}), 400
+    if active_run():
+        return jsonify({"error": "A run is already active. End it first."}), 409
+    run("INSERT INTO runs (name, started) VALUES (?,?)", (name, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+    return jsonify({"ok": True})
+
+
+@app.route("/api/run/end", methods=["POST"])
+def api_run_end():
+    if not active_run():
+        return jsonify({"error": "No run is active."}), 400
+    run("UPDATE runs SET ended=? WHERE ended=''", (datetime.now().strftime("%Y-%m-%d %H:%M:%S"),))
+    return jsonify({"ok": True})
+
+
 @app.route("/api/inspections", methods=["GET"])
 def api_list():
     return jsonify([present(r) for r in fetch("SELECT * FROM inspections ORDER BY id DESC LIMIT 200")])
@@ -502,13 +620,19 @@ def api_save():
     mask = cv2.imread(str(tmp["mask"]), cv2.IMREAD_GRAYSCALE)
     ratio = float((mask > 0).mean())    # recomputed here, never trusted from the browser
     findings = describe_mask(mask)
+    try:
+        robot_now = robot.status()
+    except Exception:
+        robot_now = {}                  # a robot problem must never block saving an inspection
+    distance = robot_now.get("distance_cm")
     now = datetime.now()
     row_id = run("""INSERT INTO inspections
         (date, time, zone, notes, corrosion_ratio, model, findings, severity,
-         image_file, overlay_file, mask_file)
-        VALUES (?,?,?,?,?,?,?,?,'','','')""",
+         distance_cm, robot_mode, image_file, overlay_file, mask_file)
+        VALUES (?,?,?,?,?,?,?,?,?,?,'','','')""",
                  (now.strftime("%Y-%m-%d"), now.strftime("%H:%M:%S"), zone, notes, ratio, model_name(),
-                  findings["text"], findings["severity"]))
+                  findings["text"], findings["severity"],
+                  "" if distance is None else str(distance), robot_now.get("mode", "")))
     code = f"INSP-{row_id:04d}"
     names = {"image_file": f"images/{code}.jpg",
              "overlay_file": f"results/{code}_overlay.jpg",
@@ -522,6 +646,9 @@ def api_save():
         return jsonify({"error": f"Could not save the files: {e}"}), 500
     run("UPDATE inspections SET code=?, image_file=?, overlay_file=?, mask_file=? WHERE id=?",
         (code, names["image_file"], names["overlay_file"], names["mask_file"], row_id))
+    current_run = active_run()
+    if current_run:
+        run("UPDATE inspections SET run_id=? WHERE id=?", (str(current_run["id"]), row_id))
     return jsonify(present(fetch("SELECT * FROM inspections WHERE id=?", (row_id,))[0]))
 
 
@@ -570,6 +697,8 @@ def api_review(row_id):
 
 
 init_db()
+init_log()
+init_runs()
 clean_tmp()
 
 if __name__ == "__main__":
