@@ -63,11 +63,6 @@ The app runs only on your own computer (`127.0.0.1`) and has **no login**. Do no
 
 The software refuses "forward" when the distance is at or below `STOP_DISTANCE_CM`. This is a convenience, **not a safety system**: the real stop must be implemented on the robot (the ESP32 should stop the motors when no command arrives for 1-2 seconds).
 
-## Not done yet
-- Real robot connection and the robot camera as image source (waiting for the hardware team).
-- Retraining and the comparison old vs new model.
-- Calibration of the quality limits and of the severity bands with real photos.
-- Evaluation on real tank or pipe photos; the current results come from the project dataset.
 
 ## Do not commit
 `inspections/`, `gemini_key.txt`, any new model file (for example `runs/blur_aug/`), `.venv/`.
