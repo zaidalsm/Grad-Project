@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#151b20">
+  <title>Resolved &middot; Corrosion Inspection</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='inspection.css') }}">
+</head>
+<body>
+  {% set active = 'resolved' %}{% include '_sidebar.html' %}
+
+  <main class="workspace">
+    <header class="page-head">
+      <h1>Resolved cases</h1>
+      <p>A case is an inspection with corrosion detected (low, medium or high) that was not rejected. Resolved means someone marked it resolved in the Review window. It is not verified by a new photo.</p>
+    </header>
+
+    <section class="panel" aria-labelledby="openTitle">
+      <h2 id="openTitle">Open problems ({{ open_cases|length }})</h2>
+      {% if open_cases %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Zone</th><th scope="col">Saved</th><th scope="col">Severity</th><th scope="col">Corrosion</th><th scope="col">Review</th><th scope="col"><span class="sr-only">Report</span></th></tr></thead>
+          <tbody>
+            {% for r in open_cases %}
+            <tr>
+              <td><span class="code">{{ r.zone }}</span></td>
+              <td>{{ r.date }} {{ r.time }}</td>
+              <td>{{ r.severity|capitalize }}</td>
+              <td><strong>{{ r.corrosion_percent }}%</strong></td>
+              <td>{{ r.review_status|capitalize }}</td>
+              <td><a class="button quiet" href="{{ url_for('report', zone=r.zone) }}" target="_blank" rel="noopener">Report</a></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty"><strong>No open problems</strong><span>Every detected problem has been resolved, or none has been detected yet.</span></div>
+      {% endif %}
+    </section>
+
+    <section class="panel" aria-labelledby="doneTitle">
+      <h2 id="doneTitle">Resolved ({{ resolved|length }})</h2>
+      {% if resolved %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Zone</th><th scope="col">Saved</th><th scope="col">Severity</th><th scope="col">Corrosion</th><th scope="col">Resolved on</th><th scope="col">How it was resolved</th><th scope="col"><span class="sr-only">Report</span></th></tr></thead>
+          <tbody>
+            {% for r in resolved %}
+            <tr>
+              <td><span class="code">{{ r.zone }}</span></td>
+              <td>{{ r.date }} {{ r.time }}</td>
+              <td>{{ r.severity|capitalize }}</td>
+              <td><strong>{{ r.corrosion_percent }}%</strong></td>
+              <td>{{ r.resolved_at }}</td>
+              <td>{% if r.resolved_note %}{{ r.resolved_note }}{% else %}<span class="note">No note</span>{% endif %}</td>
+              <td><a class="button quiet" href="{{ url_for('report', zone=r.zone) }}" target="_blank" rel="noopener">Report</a></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="note">To reopen a case, open it in the Review window on the console and press Reopen.</p>
+      {% else %}
+      <div class="empty"><strong>Nothing resolved yet</strong><span>Open an inspection in the Review window and press Mark resolved when the problem has been fixed.</span><a class="button primary" href="{{ url_for('index') }}">Go to the console</a></div>
+      {% endif %}
+    </section>
+  </main>
+</body>
+</html>

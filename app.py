@@ -171,7 +171,7 @@ def init_db():
 
     # older databases get the new columns once
     have = {r["name"] for r in fetch("PRAGMA table_info(inspections)")}
-    for column in ("findings", "severity", "ai_summary", "ai_opinion", "distance_cm", "robot_mode", "run_id"):
+    for column in ("findings", "severity", "ai_summary", "ai_opinion", "distance_cm", "robot_mode", "run_id", "resolved_at", "resolved_note"):
         if column not in have:
             run(f"ALTER TABLE inspections ADD COLUMN {column} TEXT DEFAULT ''")
 
@@ -298,8 +298,6 @@ def ai_opinion(image_path):
         raise RuntimeError(f"The AI service answered with error {e.code}.")
     except (urllib.error.URLError, TimeoutError):
         raise RuntimeError("Could not reach the AI service. Check the internet connection.")
-    try:
-        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
     except (KeyError, IndexError):
         raise RuntimeError("The AI service sent an empty answer.")
 
@@ -317,18 +315,30 @@ def bands_text():
     return "; ".join(parts)
 
 
+def is_problem(r):
+    """Corrosion was detected and the inspection was not rejected."""
+    return r.get("severity") in ("low", "medium", "high") and r.get("review_status") != "rejected"
+
+
 def summarise(rows):
     """Counts by severity, and one line per zone (rows must be in saved order)."""
     severity = {"none": 0, "low": 0, "medium": 0, "high": 0}
     by_zone = {}
+    problems = {}
     for r in rows:
         if r.get("severity") in severity:
             severity[r["severity"]] += 1
         by_zone.setdefault(r["zone"], []).append(r["corrosion_percent"])
+        if is_problem(r):
+            counts = problems.setdefault(r["zone"], {"open": 0, "resolved": 0})
+            counts["resolved" if r.get("resolved_at") else "open"] += 1
     zones = [{"zone": z, "count": len(v), "average": round(sum(v) / len(v), 1),
-              "first": v[0], "latest": v[-1], "change": round(v[-1] - v[0], 1)}
+              "first": v[0], "latest": v[-1], "change": round(v[-1] - v[0], 1),
+              "open": problems.get(z, {}).get("open", 0), "resolved": problems.get(z, {}).get("resolved", 0)}
              for z, v in sorted(by_zone.items())]
-    return {"severity": severity, "zones": zones}
+    return {"severity": severity, "zones": zones,
+            "open": sum(c["open"] for c in problems.values()),
+            "resolved": sum(c["resolved"] for c in problems.values())}
 
 
 def csv_safe(value):
@@ -343,7 +353,7 @@ def export_csv():
     sql = "SELECT * FROM inspections" + (" WHERE zone=?" if zone else "") + " ORDER BY id"
     rows = [present(r) for r in fetch(sql, (zone,) if zone else ())]
     columns = ["code", "date", "time", "zone", "corrosion_percent", "severity", "review_status",
-               "review_comment", "notes", "findings", "model", "distance_cm", "robot_mode", "run_id"]
+               "review_comment", "notes", "findings", "model", "distance_cm", "robot_mode", "run_id", "resolved_at", "resolved_note"]
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(columns)
@@ -465,7 +475,7 @@ def api_analyze():
 
     sharpness, brightness = image_quality(img)
     quality = {"sharpness": round(sharpness, 1), "brightness": round(brightness, 1)}
-    if QUALITY_CHECK:
+    if get_setting("quality_check"):
         reasons = []
         if sharpness < MIN_SHARPNESS:
             reasons.append("too blurry")
@@ -479,7 +489,7 @@ def api_analyze():
     token = uuid.uuid4().hex[:12]
     src = TMP / f"{token}.jpg"
     cv2.imwrite(str(src), img, [cv2.IMWRITE_JPEG_QUALITY, 95])   # the original is what gets saved
-    enhanced = ENHANCE_DARK and brightness < DARK_BELOW
+    enhanced = get_setting("enhance_dark") and brightness < DARK_BELOW
     use = src
     if enhanced:
         use = TMP / f"{token}_enh.jpg"
@@ -533,6 +543,16 @@ def run_name(run_id):
 app.jinja_env.globals["run_name"] = run_name
 
 
+@app.route("/resolved")
+def resolved_page():
+    rows = [present(r) for r in fetch("SELECT * FROM inspections ORDER BY id DESC")]
+    problems = [r for r in rows if is_problem(r)]
+    open_cases = [r for r in problems if not r.get("resolved_at")]
+    resolved = sorted((r for r in problems if r.get("resolved_at")),
+                      key=lambda r: r["resolved_at"], reverse=True)
+    return render_template("resolved.html", open_cases=open_cases, resolved=resolved)
+
+
 @app.route("/runs")
 def runs_page():
     items = fetch("SELECT * FROM runs ORDER BY id DESC")
@@ -551,6 +571,45 @@ def runs_end():
     if active_run():
         run("UPDATE runs SET ended=? WHERE ended=''", (datetime.now().strftime("%Y-%m-%d %H:%M:%S"),))
     return redirect(url_for("runs_page"))
+
+
+SETTINGS_DEFAULTS = {"quality_check": QUALITY_CHECK, "enhance_dark": ENHANCE_DARK}
+
+
+def init_settings():
+    run("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+
+
+def get_setting(key):
+    rows = fetch("SELECT value FROM settings WHERE key=?", (key,))
+    return rows[0]["value"] == "1" if rows else SETTINGS_DEFAULTS[key]
+
+
+@app.route("/api/settings", methods=["GET", "POST"])
+def api_settings():
+    if request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        for key in SETTINGS_DEFAULTS:
+            if key in body:
+                run("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)", (key, "1" if body[key] else "0"))
+    return jsonify({key: get_setting(key) for key in SETTINGS_DEFAULTS})
+
+
+@app.route("/api/inspections/<int:row_id>/resolve", methods=["POST"])
+def api_resolve(row_id):
+    rows = fetch("SELECT * FROM inspections WHERE id=?", (row_id,))
+    if not rows:
+        return jsonify({"error": "Inspection not found."}), 404
+    body = request.get_json(silent=True) or {}
+    if body.get("resolved"):
+        if not is_problem(present(rows[0])):
+            return jsonify({"error": "Only an inspection with detected corrosion that was not rejected can be marked resolved."}), 400
+        note = str(body.get("note", "")).strip()[:500]
+        run("UPDATE inspections SET resolved_at=?, resolved_note=? WHERE id=?",
+            (datetime.now().strftime("%Y-%m-%d %H:%M"), note, row_id))
+    else:
+        run("UPDATE inspections SET resolved_at='', resolved_note='' WHERE id=?", (row_id,))
+    return jsonify(present(fetch("SELECT * FROM inspections WHERE id=?", (row_id,))[0]))
 
 
 @app.route("/api/runs")
@@ -699,10 +758,9 @@ def api_review(row_id):
 init_db()
 init_log()
 init_runs()
+init_settings()
 clean_tmp()
+threading.Thread(target=load_model_in_background, daemon=True).start()
 
 if __name__ == "__main__":
-    threading.Thread(target=load_model_in_background, daemon=True).start()
-    print("Open http://127.0.0.1:5000 in your browser (Ctrl+C to stop)")
-    # host 127.0.0.1 = only this computer. There is no login, so do not open it to a network.
     app.run(host="127.0.0.1", port=5000, debug=False)

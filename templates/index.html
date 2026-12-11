@@ -3,148 +3,202 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#132922">
+  <meta name="theme-color" content="#151b20">
   <title>Inspection console · Corrosion Inspection</title>
+  <link rel="preload" href="{{ url_for('static', filename='fonts/barlow-condensed-latin-700-normal.woff2') }}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ url_for('static', filename='inspection.css') }}">
   <script src="{{ url_for('static', filename='inspection.js') }}" defer></script>
 </head>
-<body>
-  <aside class="sidebar">
-    <a class="brand" href="{{ url_for('index') }}">
-      <span class="brand-mark" aria-hidden="true">◎</span>
-      <span>Corrosion<span class="brand-subtitle">Inspection</span></span>
-    </a>
-    <nav aria-label="Workspace">
-      <a class="nav-link active" href="#console"><span aria-hidden="true">⌖</span> Inspection console</a>
-      <a class="nav-link" href="#records"><span aria-hidden="true">▤</span> Saved inspections</a>
-      <a class="nav-link" href="{{ url_for('overview') }}"><span aria-hidden="true">◧</span> Overview</a>
-      <a class="nav-link" href="{{ url_for('runs_page') }}"><span aria-hidden="true">≡</span> Runs</a>
-      <a class="nav-link" href="{{ url_for('report') }}"><span aria-hidden="true">↗</span> Reports</a>
-    </nav>
-    <div class="sidebar-foot">SURFACE INSPECTION</div>
-  </aside>
+<body class="console-page">
+  {% set active = 'console' %}{% include '_sidebar.html' %}
 
   <main id="console" class="workspace">
-    <header class="workspace-head">
-      <div>
-        <h1>Inspection console</h1>
-        <p>Capture, analyse and review surface corrosion.</p>
-      </div>
+    <header class="topbar">
+      <h1>Inspection console</h1>
       <div class="status-group" aria-live="polite">
-        <span class="pill" id="robotPill">Robot: checking</span>
-        <span class="pill" id="modelPill">Model: checking</span>
+        <span class="pill" id="robotPill"><i></i><span>Robot: checking</span></span>
+        <span class="pill" id="modelPill"><i></i><span>Model: checking</span></span>
       </div>
     </header>
 
-    <div class="metrics" aria-label="Loaded inspection totals">
-      <div class="metric"><span>Saved inspections</span><strong id="totalCount">—</strong></div>
-      <div class="metric"><span><i class="dot pending"></i> Pending review</span><strong id="pendingCount">—</strong></div>
-      <div class="metric"><span><i class="dot accepted"></i> Accepted</span><strong id="acceptedCount">—</strong></div>
-      <div class="metric"><span><i class="dot rejected"></i> Rejected</span><strong id="rejectedCount">—</strong></div>
-    </div>
-
-    <div class="console-grid">
-      <section class="panel" aria-labelledby="captureTitle">
-        <div class="panel-head">
-          <span class="panel-icon" aria-hidden="true">⦿</span>
-          <div><h2 id="captureTitle">Camera capture</h2><p>Use a live camera or upload an inspection photo.</p></div>
+    <!-- Run strip: always visible, so every capture knows which run it belongs to -->
+    <section class="run-strip" id="runBox" aria-label="Inspection run">
+      <div class="run-now">
+        <span class="run-lamp" id="runLamp" aria-hidden="true"></span>
+        <div>
+          <span class="run-label">Current run</span>
+          <strong id="runState">None</strong>
         </div>
-        <div class="viewport">
-          <span class="feed-tag" id="feedTag">● &nbsp; CAMERA OFF</span>
+      </div>
+      <div class="run-controls">
+        <input id="runName" placeholder="Name a new run, e.g. Tank A test 1" maxlength="60" aria-label="Run name">
+        <button id="runStartBtn" type="button">Start run</button>
+        <button id="runEndBtn" type="button" class="quiet" hidden>End run</button>
+        <a id="runReport" class="button quiet" href="#" target="_blank" rel="noopener" hidden>Run report</a>
+      </div>
+      <div class="run-controls run-past">
+        <select id="runPick" aria-label="Past runs"><option value="">Choose a past run</option></select>
+        <button id="runOpenBtn" type="button" class="quiet">Open report</button>
+      </div>
+      <p class="msg" id="runMsg" role="status"></p>
+    </section>
+
+    <div class="deck">
+      <!-- The scope: live camera, drop zone, scan in progress, then the result compare -->
+      <section class="scope-panel" aria-labelledby="captureTitle">
+        <h2 id="captureTitle" class="sr-only">Camera and result</h2>
+        <div class="scope" id="scope" data-state="off">
+          <span class="corner tl" aria-hidden="true"></span><span class="corner tr" aria-hidden="true"></span>
+          <span class="corner bl" aria-hidden="true"></span><span class="corner br" aria-hidden="true"></span>
+          <span class="feed-tag" id="feedTag"><i></i><span>Camera off</span></span>
+
           <div class="viewfinder" id="viewfinder">
-            <div class="reticle" aria-hidden="true"><span></span></div>
-            <strong>Camera is off</strong>
-            <span>Start the camera to see the live feed.</span>
+            <svg class="reticle" viewBox="0 0 120 120" aria-hidden="true">
+              <circle cx="60" cy="60" r="38"/><circle cx="60" cy="60" r="3"/>
+              <path d="M60 6v30M60 84v30M6 60h30M84 60h30"/>
+            </svg>
+            <strong>Start the camera or drop a photo here</strong>
+            <span>JPG or PNG, up to 30 MB. You can also paste an image.</span>
           </div>
+
           <video id="video" autoplay playsinline muted hidden aria-label="Live camera feed"></video>
           <canvas id="canvas" hidden></canvas>
+          <img id="stillImg" class="still" alt="" hidden>
+          <div class="scanline" aria-hidden="true"></div>
+
+          <div class="compare" id="compare" style="--pos: 55%" hidden>
+            <img class="compare-base" id="origImg" alt="Original inspection photo">
+            <img class="compare-top" id="overImg" alt="Inspection photo with corrosion marked in red">
+            <div class="grid9" id="grid9" aria-hidden="true"></div>
+            <a class="hud" id="scopeHud" href="#resultBox"><strong id="hudPct"></strong><span id="hudSev"></span></a>
+            <span class="compare-handle" aria-hidden="true"><span></span></span>
+            <span class="compare-tag left" aria-hidden="true">Detected</span>
+            <span class="compare-tag right" aria-hidden="true">Original</span>
+            <input class="compare-range" id="compareRange" type="range" min="0" max="100" value="55" aria-label="Slide between the detected corrosion and the original photo">
+          </div>
+          <div class="dropveil" aria-hidden="true"><strong>Drop to analyse</strong></div>
         </div>
-        <div class="actions capture-actions">
-          <button id="camBtn" class="primary"><span aria-hidden="true">⦿</span> <span id="camLabel">Start camera</span></button>
-          <button id="snapBtn" disabled>Capture and analyse</button>
-          <label class="button upload-button"><span aria-hidden="true">↑</span> Upload photo
+
+        <div class="scope-actions">
+          <button id="camBtn" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span id="camLabel">Start camera</span>
+          </button>
+          <button id="snapBtn" class="primary" type="button" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5" class="fill"/></svg>
+            Capture and analyse
+          </button>
+          <label class="button upload-button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
+            Upload photo
             <input type="file" id="file" accept="image/*" aria-label="Upload inspection photo">
           </label>
+          <button id="clearBtn" type="button" class="quiet" hidden>New capture</button>
+          <label class="toggle" id="gridToggleWrap" hidden><input type="checkbox" id="gridToggle" checked> Show 3×3 grid</label>
+        </div>
+        <div class="filters-box">
+          <label class="toggle"><input type="checkbox" id="optEnhance"> Brighten dark photos</label>
+          <label class="toggle"><input type="checkbox" id="optQuality"> Refuse blurry or dark photos</label>
+          <span class="msg" id="filterMsg" role="status"></span>
         </div>
         <p class="msg" id="camMsg" role="status"></p>
       </section>
 
-      <section class="panel robot-panel" aria-labelledby="robotTitle">
-        <div class="panel-head">
-          <span class="panel-icon" aria-hidden="true">✥</span>
-          <div><h2 id="robotTitle">Robot control</h2><p>Manual movement commands</p></div>
-        </div>
-        <div class="banner" id="mockBanner" hidden><strong>Simulation mode</strong><span>Commands are logged. Physical movement is disabled.</span></div>
-        <div class="distance" id="distBox">
-          <div class="distance-row"><span>Distance ahead</span><strong id="distValue">--</strong></div>
-          <div class="distance-bar"><div id="distFill"></div></div>
+      <!-- Robot -->
+      <section class="robot-panel" aria-labelledby="robotTitle">
+        <header class="panel-title">
+          <h2 id="robotTitle">Robot</h2>
+          <span class="tag-sim" id="mockBanner" hidden title="Commands are logged. Physical movement is disabled.">Simulation</span>
+        </header>
+
+        <div class="distance unknown" id="distBox">
+          <div class="distance-read">
+            <span>Distance ahead</span>
+            <strong id="distValue">--</strong>
+          </div>
+          <div class="ruler" aria-hidden="true">
+            <div class="ruler-zone stop" id="zoneStop"></div><div class="ruler-zone warn" id="zoneWarn"></div>
+            <div class="ruler-fill" id="distFill"></div>
+            <div class="ruler-ticks"></div>
+          </div>
+          <div class="ruler-scale" aria-hidden="true"><span>0</span><span id="tickStop">15</span><span id="tickWarn">30</span><span>75</span><span>150 cm</span></div>
           <p class="note" id="distNote"></p>
         </div>
-        <div class="robot-log">
-          <div class="distance-row"><span>Recent robot activity</span><a href="/robot-log.csv">Download log (CSV)</a></div>
-          <ul class="log-list" id="logList"></ul>
-        </div>
+
         <div class="dpad" aria-label="Movement controls">
-          <button class="forward" data-cmd="forward" aria-label="Forward" title="Forward">↑</button>
-          <button class="left" data-cmd="left" aria-label="Left" title="Left">←</button>
-          <button class="stop" data-cmd="stop">STOP</button>
-          <button class="right" data-cmd="right" aria-label="Right" title="Right">→</button>
-          <button class="back" data-cmd="back" aria-label="Back" title="Back">↓</button>
+          <button class="forward" data-cmd="forward" aria-label="Forward" title="Forward (W or ↑)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 11l6-6 6 6"/></svg><kbd>W</kbd></button>
+          <button class="left" data-cmd="left" aria-label="Left" title="Left (A or ←)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M11 6l-6 6 6 6"/></svg><kbd>A</kbd></button>
+          <button class="stop" data-cmd="stop" title="Stop (Space)"><span>Stop</span><kbd>Space</kbd></button>
+          <button class="right" data-cmd="right" aria-label="Right" title="Right (D or →)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M13 6l6 6-6 6"/></svg><kbd>D</kbd></button>
+          <button class="back" data-cmd="back" aria-label="Back" title="Back (S or ↓)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 13l6 6 6-6"/></svg><kbd>S</kbd></button>
         </div>
+        <p class="note dpad-hint">Hold a button or a key to move. Release to stop.</p>
         <p class="note last-command" id="lastCmd">No commands sent yet.</p>
         <p class="msg" id="cmdMsg" role="status"></p>
+
+        <div class="robot-log">
+          <div class="log-head"><span>Recent activity</span><a href="/robot-log.csv">Download log</a></div>
+          <ul class="log-list" id="logList"></ul>
+        </div>
       </section>
     </div>
 
-    <section class="panel result-panel" id="resultBox" aria-labelledby="resultTitle" hidden>
-      <div class="panel-head">
-        <span class="panel-icon" aria-hidden="true">◈</span>
-        <div><h2 id="resultTitle" tabindex="-1">Analysis result</h2><p id="analysisTime"></p></div>
+    <!-- Reading and save, shown after an analysis -->
+    <section class="reading-panel" id="resultBox" aria-labelledby="resultTitle" hidden>
+      <div class="readout">
+        <h2 id="resultTitle" tabindex="-1">Visible corroded area</h2>
+        <div class="readout-value"><strong id="pct">—</strong><span class="sev-badge" id="sevBadge"></span></div>
+        <div class="sevscale" id="sevScale" aria-hidden="true">
+          <div class="sevscale-bands"><span class="b-none"></span><span class="b-low"></span><span class="b-medium"></span><span class="b-high"></span></div>
+          <span class="sevscale-mark" id="sevMark"></span>
+          <div class="sevscale-labels"><span>None</span><span>Low</span><span>Medium</span><span>High</span></div>
+        </div>
+        <p class="note" id="analysisTime"></p>
       </div>
-      <div class="result">
-        <figure><img class="pic" id="origImg" alt="Original inspection photo"><figcaption>Original capture</figcaption></figure>
-        <figure><img class="pic" id="overImg" alt="Inspection photo with corrosion marked in red"><figcaption>Detected corrosion · red overlay</figcaption></figure>
-      </div>
-      <div class="reading">
-        <div><span class="note">Visible corroded area</span><strong id="pct">—</strong></div>
-        <p class="note">Percentage of the visible surface marked as corroded. Rust-coloured surfaces can trigger false positives. Review the image before accepting the result.</p>
-        <p class="note" id="qualityNote"></p>
+
+      <div class="findings-col">
+        <dl class="facts">
+          <div><dt>Patches</dt><dd id="factPatches">—</dd></div>
+          <div><dt>Largest patch</dt><dd id="factLargest">—</dd></div>
+          <div><dt>Main location</dt><dd id="factWhere">—</dd></div>
+        </dl>
         <p class="findings" id="findingsText"></p>
+        <p class="note" id="qualityNote"></p>
+        <p class="note caveat">The percentage is the share of the visible surface in this one photo. It says nothing about depth or remaining life. Rust-coloured paint, wood or grime can be marked by mistake, so check the image before you accept it.</p>
       </div>
-      <div class="run-box" id="runBox">
-        <div class="distance-row"><span>Inspection run</span><strong id="runState">None</strong></div>
-        <div class="run-actions">
-          <input id="runName" placeholder="Run name, e.g. Tank A test 1" maxlength="60">
-          <button id="runStartBtn" type="button">Start run</button>
-          <button id="runEndBtn" type="button" hidden>End run</button>
-          <a id="runReport" href="#" target="_blank" rel="noopener" hidden>Open run report</a>
-        </div>
-        <div class="run-actions">
-          <select id="runPick"><option value="">Choose a past run</option></select>
-          <button id="runOpenBtn" type="button">Open run report</button>
-        </div>
-        <p class="note" id="runMsg"></p>
-      </div>
+
       <form class="save-form" id="saveForm">
-        <label>Zone <span class="required">*</span><input id="zone" placeholder="e.g. Tank A" maxlength="40" required></label>
-        <label>Notes<input id="notes" placeholder="Add an observation" maxlength="2000"></label>
+        <h3>Save this inspection</h3>
+        <label><span>Zone <span class="required" aria-hidden="true">*</span></span><input id="zone" placeholder="e.g. Tank A" maxlength="40" required></label>
+        <label><span>Notes</span><textarea id="notes" placeholder="What did you see on site?" maxlength="2000" rows="3"></textarea></label>
         <button id="saveBtn" class="primary" type="submit">Save inspection</button>
+        <p class="msg" id="saveMsg" role="status"></p>
       </form>
-      <p class="msg" id="saveMsg" role="status"></p>
     </section>
 
-    <section class="panel records-panel" id="records" aria-labelledby="recordsTitle">
-      <div class="panel-head records-head">
-        <span class="panel-icon" aria-hidden="true">▤</span>
-        <div><h2 id="recordsTitle">Saved inspections</h2><p id="recordsCaption">Review previous captures and open printable reports.</p></div>
-        <div class="actions records-actions">
-          <label class="filter-label">Zone <input id="zoneFilter" placeholder="All zones"></label>
-          <button id="reportBtn">Open report <span aria-hidden="true">↗</span></button>
+    <!-- Records -->
+    <section class="records" id="records" aria-labelledby="recordsTitle">
+      <header class="records-head">
+        <div>
+          <h2 id="recordsTitle">Saved inspections</h2>
+          <p class="note" id="recordsCaption">Open one to review it, add a comment and accept or reject the result.</p>
         </div>
+        <div class="records-tools">
+          <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg><input id="zoneFilter" placeholder="Filter by zone" aria-label="Filter by zone"></label>
+          <button id="reportBtn" type="button">Open report</button>
+        </div>
+      </header>
+
+      <div class="status-tabs" role="group" aria-label="Filter by review status">
+        <button type="button" class="tab active" data-status="" aria-pressed="true">All <strong id="totalCount">—</strong></button>
+        <button type="button" class="tab" data-status="pending" aria-pressed="false"><i class="dot pending"></i>Pending <strong id="pendingCount">—</strong></button>
+        <button type="button" class="tab" data-status="accepted" aria-pressed="false"><i class="dot accepted"></i>Accepted <strong id="acceptedCount">—</strong></button>
+        <button type="button" class="tab" data-status="rejected" aria-pressed="false"><i class="dot rejected"></i>Rejected <strong id="rejectedCount">—</strong></button>
       </div>
+
       <div class="table-wrap" tabindex="0" role="region" aria-label="Inspection records">
         <table>
-          <thead><tr><th scope="col">Capture</th><th scope="col">Inspection ID</th><th scope="col">Captured at</th><th scope="col">Zone</th><th scope="col">Corrosion</th><th scope="col">Review status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th scope="col"><span class="sr-only">Capture</span></th><th scope="col">Inspection</th><th scope="col">Captured</th><th scope="col">Zone</th><th scope="col">Corrosion</th><th scope="col">Review</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
       </div>
@@ -153,25 +207,54 @@
   </main>
 
   <dialog id="dlg" aria-labelledby="dTitle">
-    <div class="dialog-head">
-      <div><h2 id="dTitle"></h2><p class="note" id="dDetails"></p></div>
-      <button id="dClose" aria-label="Close review">×</button>
+    <div class="dialog-body">
+      <header class="dialog-head">
+        <div>
+          <h2 id="dTitle"></h2>
+          <p class="note" id="dDetails"></p>
+        </div>
+        <button id="dClose" type="button" class="icon-btn" aria-label="Close review"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </header>
+      <div class="dialog-grid">
+        <div class="compare" id="dCompare" style="--pos: 55%">
+          <img class="compare-base" id="dImg" alt="Original inspection photo">
+          <img class="compare-top" id="dOver" alt="Inspection photo with corrosion marked in red">
+          <span class="compare-handle" aria-hidden="true"><span></span></span>
+          <span class="compare-tag left" aria-hidden="true">Detected</span>
+          <span class="compare-tag right" aria-hidden="true">Original</span>
+          <input class="compare-range" type="range" min="0" max="100" value="55" aria-label="Slide between the detected corrosion and the original photo">
+        </div>
+        <div class="dialog-side">
+          <p class="findings" id="dFindings"></p>
+          <div class="ai-block">
+            <h3>AI text <span class="unverified">not verified</span></h3>
+            <div class="ai-actions">
+              <button id="dSummaryBtn" type="button" class="quiet">Write summary from the numbers</button>
+              <button id="dOpinionBtn" type="button" class="quiet" title="Sends the photo to Google">Ask for a second opinion on the photo</button>
+            </div>
+            <p class="ai-warn">The second opinion sends the photo to Google.</p>
+            <p class="ai-text" id="dSummary"></p>
+            <p class="ai-text" id="dOpinion"></p>
+          </div>
+          <div class="resolve-box">
+            <p class="note" id="dResolved"></p>
+            <input id="dResolveNote" placeholder="How was it resolved? e.g. repaired and repainted" maxlength="500">
+            <div class="ai-actions">
+              <button id="dResolveBtn" type="button" class="quiet">Mark resolved</button>
+              <button id="dReopenBtn" type="button" class="quiet" hidden>Reopen</button>
+            </div>
+          </div>
+          <label class="review-comment">Reviewer comment<textarea id="dComment" rows="3" maxlength="1000" placeholder="Why do you accept or reject it?"></textarea></label>
+          <div class="review-actions">
+            <button id="dAccept" type="button" class="accept">Accept</button>
+            <button id="dReject" type="button" class="reject">Reject</button>
+            <button id="dPending" type="button" class="quiet">Back to pending</button>
+          </div>
+          <p class="msg" id="dMsg" role="status"></p>
+          <a class="note report-link" id="dReport" href="#" target="_blank" rel="noopener">Printable report for this inspection</a>
+        </div>
+      </div>
     </div>
-    <div class="result">
-      <figure><img class="pic" id="dImg" alt="Original inspection photo"><figcaption>Original capture</figcaption></figure>
-      <figure><img class="pic" id="dOver" alt="Inspection photo with corrosion marked in red"><figcaption>Detected corrosion · red overlay</figcaption></figure>
-    </div>
-    <div class="actions"><button id="dSummaryBtn">Generate AI summary</button></div>
-    <p class="note" id="dSummary"></p>
-    <div class="actions"><button id="dOpinionBtn">AI second opinion on the photo (sends the photo to Google)</button></div>
-    <p class="note" id="dOpinion"></p>
-    <label class="review-comment">Reviewer comment <textarea id="dComment" rows="3" maxlength="1000"></textarea></label>
-    <div class="actions review-actions">
-      <button id="dAccept" class="primary">Accept</button>
-      <button id="dReject" class="danger">Reject</button>
-      <button id="dPending">Back to pending</button>
-    </div>
-    <p class="msg" id="dMsg" role="status"></p>
   </dialog>
 </body>
 </html>

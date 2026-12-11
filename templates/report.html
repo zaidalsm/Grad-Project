@@ -3,102 +3,106 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Corrosion inspection report</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='inspection.css') }}">
-  <style>
-    .report { max-width: 980px; margin: auto; padding: 30px clamp(14px, 4vw, 44px); }
-    .report-nav { justify-content: space-between; margin-bottom: 18px; }
-    .report-nav a { text-decoration: none; }
-    .report-head, .report-record { margin-bottom: 14px; }
-    .report-head .brand-mark { margin-bottom: 14px; }
-    .report h1 { margin-bottom: 12px; font-size: clamp(30px, 5vw, 54px); }
-    .report .metrics { margin-top: 16px; margin-bottom: 12px; }
-    .report-record { break-inside: avoid; overflow-wrap: anywhere; }
-    .report-record header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 13px; }
-    .report-record header h2 { font-size: 20px; }
-    .report-record > p { margin-top: 10px; }
-    .report-record .pic { height: auto; max-height: 260px; aspect-ratio: 4 / 3; }
-    @media print {
-      @page { margin: 14mm; }
-      body { background: white; color: black; }
-      .report { padding: 0; }
-      .report-nav { display: none; }
-      .panel { box-shadow: none; }
-      .report-record .pic { max-height: 170px; }
-    }
-  </style>
+  {% set run_id = request.args.get('run', '')|int %}
+  {% set single_id = request.args.get('id', '')|int %}
+  {% if single_id and rows %}{% set scope_text = 'Inspection ' ~ rows[0].code %}
+  {% elif run_id %}{% set scope_text = 'Run: ' ~ (run_name(run_id) or ('#' ~ run_id)) %}
+  {% elif zone %}{% set scope_text = 'Zone ' ~ zone %}
+  {% else %}{% set scope_text = 'All inspections' %}{% endif %}
+  <title>Corrosion inspection report, {{ scope_text }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='report.css') }}">
 </head>
 <body>
-  <main class="report">
-    <nav class="actions report-nav" aria-label="Report actions">
-      <a class="button" href="{{ url_for('index') }}" onclick="return goBack(event)">← Back</a>
-      <script>
-        function goBack(event) {
-          event.preventDefault();
-          if (history.length > 1) { history.back(); return false; }
-          window.close();
-          setTimeout(function () { window.location.href = "{{ url_for('index') }}"; }, 200);
-          return false;
-        }
-      </script>
-      <a class="button" href="{{ url_for('export_csv', zone=zone) if zone else url_for('export_csv') }}">Download CSV</a>
-      <button class="primary" type="button" onclick="window.print()">Print / Save as PDF</button>
-    </nav>
-    <header class="panel report-head">
-      <span class="brand-mark" aria-hidden="true">◎</span>
-      <h1>Corrosion inspection report</h1>
-      <p class="note">Generated {{ generated }} · Model {{ model }}</p>
-      <div class="metrics">
-        <div class="metric"><span>Inspections</span><strong>{{ rows|length }}</strong></div>
-        <div class="metric"><span>Pending</span><strong>{{ counts.pending }}</strong></div>
-        <div class="metric"><span>Accepted</span><strong>{{ counts.accepted }}</strong></div>
-        <div class="metric"><span>Rejected</span><strong>{{ counts.rejected }}</strong></div>
+  <nav class="toolbar" aria-label="Report actions">
+    <a class="tbtn" href="{{ url_for('index') }}" onclick="return goBack(event)">Back</a>
+    <span class="spacer"></span>
+    <a class="tbtn" href="{{ url_for('export_csv', zone=zone) if zone else url_for('export_csv') }}">Download CSV{% if not zone %} (all){% endif %}</a>
+    <button class="tbtn primary" type="button" onclick="window.print()">Print or save as PDF</button>
+  </nav>
+  <script>
+    function goBack(event) {
+      event.preventDefault();
+      if (history.length > 1) { history.back(); return false; }
+      window.close();
+      setTimeout(function () { window.location.href = "{{ url_for('index') }}"; }, 200);
+      return false;
+    }
+  </script>
+
+  <main class="sheet">
+    <header class="masthead">
+      <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M24 3 42.2 13.5v21L24 45 5.8 34.5v-21Z" fill="none" stroke="currentColor" stroke-width="2.6"/>
+        <circle cx="24" cy="24" r="9" fill="none" stroke="currentColor" stroke-width="2.6"/>
+        <path d="M24 9v7M24 32v7M9 24h7M32 24h7" stroke="currentColor" stroke-width="2.6"/>
+        <circle cx="24" cy="24" r="2.8" fill="#c7301a"/>
+      </svg>
+      <div>
+        <h1>Corrosion inspection report</h1>
+        <p class="scope">{{ scope_text }}</p>
       </div>
-      <p class="note">Percentages describe the visible corroded area in each image. Depth, thickness and remaining service life require separate assessment. Rust-coloured surfaces can trigger false positives. Pending results are awaiting human review.</p>
+      <dl class="meta">
+        <div><dt>Generated</dt><dd>{{ generated }}</dd></div>
+        <div><dt>Model</dt><dd>{{ model }}</dd></div>
+        <div><dt>Inspections</dt><dd>{{ rows|length }}</dd></div>
+      </dl>
     </header>
-    <section class="panel report-head">
-      <h2>Summary</h2>
-      <div class="metrics">
-        <div class="metric"><span>No corrosion</span><strong>{{ summary.severity['none'] }}</strong></div>
-        <div class="metric"><span>Low</span><strong>{{ summary.severity['low'] }}</strong></div>
-        <div class="metric"><span>Medium</span><strong>{{ summary.severity['medium'] }}</strong></div>
-        <div class="metric"><span>High</span><strong>{{ summary.severity['high'] }}</strong></div>
+
+    <section class="summary">
+      <div class="counts">
+        {% set sev_names = {'none': 'No corrosion', 'low': 'Low', 'medium': 'Medium', 'high': 'High'} %}
+        {% for k in ['none', 'low', 'medium', 'high'] %}
+        <div class="count sev-{{ k }}"><span>{{ sev_names[k] }}</span><strong>{{ summary.severity[k] }}</strong></div>
+        {% endfor %}
+        <div class="count review"><span>Pending</span><strong>{{ counts.pending }}</strong></div>
+        <div class="count review"><span>Accepted</span><strong>{{ counts.accepted }}</strong></div>
+        <div class="count review"><span>Rejected</span><strong>{{ counts.rejected }}</strong></div>
       </div>
-      {% if summary.zones %}
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th scope="col">Zone</th><th scope="col">Inspections</th><th scope="col">Average</th><th scope="col">First</th><th scope="col">Latest</th><th scope="col">Change</th></tr></thead>
-          <tbody>
-            {% for z in summary.zones %}
-            <tr><td>{{ z.zone }}</td><td>{{ z.count }}</td><td>{{ z.average }}%</td><td>{{ z.first }}%</td><td>{{ z.latest }}%</td><td>{% if z.count > 1 %}{{ '%+.1f' % z.change }} points{% else %}–{% endif %}</td></tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      <p class="note">Change compares the first and the latest inspection of a zone. It is only meaningful if the photos were taken from similar positions and in similar light.</p>
+      <p class="caveat">Percentages describe the visible corroded area in each photo. Depth, thickness and remaining service life need a separate assessment. Rust-coloured surfaces can be marked by mistake. Pending results have not been checked by a person yet. Severity bands are indicative: {{ bands }}.</p>
+
+      {% if summary.zones and summary.zones|length > 0 %}
+      <h2>Zones</h2>
+      <table>
+        <thead><tr><th scope="col">Zone</th><th scope="col">Inspections</th><th scope="col">Average</th><th scope="col">First</th><th scope="col">Latest</th><th scope="col">Change</th></tr></thead>
+        <tbody>
+          {% for z in summary.zones %}
+          <tr><td><strong>{{ z.zone }}</strong></td><td>{{ z.count }}</td><td>{{ z.average }}%</td><td>{{ z.first }}%</td><td>{{ z.latest }}%</td><td>{% if z.count > 1 %}{{ '%+.1f' % z.change }} points{% else %}–{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p class="small">Change compares the first and the latest inspection of a zone. It only means something if both photos were taken from a similar position and in similar light.</p>
       {% endif %}
-      <p class="note">Indicative severity bands (share of the visible surface): {{ bands }}.</p>
     </section>
+
     {% for r in rows %}
-    <article class="panel report-record">
+    <article class="record">
       <header>
-        <div><h2>{{ r.code }}</h2><p class="note">Zone {{ r.zone }} · {{ r.date }} {{ r.time }}</p></div>
-        <div class="actions"><strong>{{ r.corrosion_percent }}% visible corrosion</strong><span class="review-state st-{{ r.review_status }}">{{ r.review_status }}</span></div>
+        <div>
+          <h2>{{ r.code }}</h2>
+          <p class="small">Zone {{ r.zone }}, {{ r.date }} {{ r.time }}{% if r.run_id %}, run {{ run_name(r.run_id) }}{% endif %}</p>
+        </div>
+        <div class="figure sev-{{ r.severity or 'none' }}">
+          <strong>{{ r.corrosion_percent }}%</strong>
+          <span>visible corrosion{% if r.severity %}, {{ r.severity }}{% endif %}</span>
+        </div>
+        <span class="state st-{{ r.review_status }}">{{ r.review_status }}</span>
       </header>
-      <div class="result">
-        <figure><img class="pic" src="{{ r.image_url }}" alt="Original inspection photo"><figcaption>Original capture</figcaption></figure>
-        <figure><img class="pic" src="{{ r.overlay_url }}" alt="Inspection photo with corrosion marked in red"><figcaption>Detected corrosion · red overlay</figcaption></figure>
+      <div class="pair">
+        <figure><img src="{{ r.image_url }}" alt="Original inspection photo"><figcaption>Original photo</figcaption></figure>
+        <figure><img src="{{ r.overlay_url }}" alt="Inspection photo with corrosion marked in red"><figcaption>Detected corrosion in red</figcaption></figure>
       </div>
-      {% if r.findings %}<p><strong>Findings:</strong> {{ r.findings }}</p>{% endif %}
-      {% if r.distance_cm %}<p><strong>Distance ahead when saved:</strong> {{ r.distance_cm }} cm{% if r.robot_mode == "mock" %} (simulated, not a real measurement){% endif %}</p>{% endif %}
-      {% if r.run_id %}<p><strong>Run:</strong> {{ run_name(r.run_id) }}</p>{% endif %}
-      {% if r.ai_summary %}<p><strong>AI-generated summary (not verified):</strong> {{ r.ai_summary }}</p>{% endif %}
-      {% if r.ai_opinion %}<p><strong>AI second opinion on the photo (separate from the measurements, not verified):</strong> {{ r.ai_opinion }}</p>{% endif %}
-      {% if r.notes %}<p><strong>Notes:</strong> {{ r.notes }}</p>{% endif %}
-      {% if r.review_comment %}<p><strong>Reviewer comment:</strong> {{ r.review_comment }}</p>{% endif %}
+      <dl class="details">
+        {% if r.findings %}<div><dt>Findings</dt><dd>{{ r.findings }}</dd></div>{% endif %}
+        {% if r.distance_cm %}<div><dt>Distance ahead</dt><dd>{{ r.distance_cm }} cm{% if r.robot_mode == "mock" %} (simulated, not a real measurement){% endif %}</dd></div>{% endif %}
+        {% if r.resolved_at %}<div><dt>Resolved</dt><dd>{{ r.resolved_at }}{% if r.resolved_note %} - {{ r.resolved_note }}{% endif %}</dd></div>{% endif %}
+        {% if r.notes %}<div><dt>Notes</dt><dd>{{ r.notes }}</dd></div>{% endif %}
+        {% if r.review_comment %}<div><dt>Reviewer comment</dt><dd>{{ r.review_comment }}</dd></div>{% endif %}
+        {% if r.ai_summary %}<div class="ai"><dt>AI summary, not verified</dt><dd>{{ r.ai_summary }}</dd></div>{% endif %}
+        {% if r.ai_opinion %}<div class="ai"><dt>AI second opinion on the photo, not verified</dt><dd>{{ r.ai_opinion }}</dd></div>{% endif %}
+      </dl>
     </article>
     {% else %}
-    <p class="panel">No inspections found for this report.</p>
+    <p class="nothing">No inspections match this report.</p>
     {% endfor %}
   </main>
 </body>

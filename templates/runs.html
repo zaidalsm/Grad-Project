@@ -3,58 +3,46 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#132922">
+  <meta name="theme-color" content="#151b20">
   <title>Runs · Corrosion Inspection</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='inspection.css') }}">
 </head>
 <body>
-  <aside class="sidebar">
-    <a class="brand" href="{{ url_for('index') }}">
-      <span class="brand-mark" aria-hidden="true">◎</span>
-      <span>Corrosion<span class="brand-subtitle">Inspection</span></span>
-    </a>
-    <nav aria-label="Workspace">
-      <a class="nav-link" href="{{ url_for('index') }}"><span aria-hidden="true">⌖</span> Inspection console</a>
-      <a class="nav-link" href="{{ url_for('index') }}#records"><span aria-hidden="true">▤</span> Saved inspections</a>
-      <a class="nav-link" href="{{ url_for('overview') }}"><span aria-hidden="true">◧</span> Overview</a>
-      <a class="nav-link active" href="{{ url_for('runs_page') }}"><span aria-hidden="true">≡</span> Runs</a>
-      <a class="nav-link" href="{{ url_for('report') }}"><span aria-hidden="true">↗</span> Reports</a>
-    </nav>
-    <div class="sidebar-foot">SURFACE INSPECTION</div>
-  </aside>
+  {% set active = 'runs' %}{% include '_sidebar.html' %}
 
   <main class="workspace">
-    <header class="workspace-head">
-      <div>
-        <h1>Runs</h1>
-        <p>Each run groups the inspections saved between Start run and End run · Model {{ model }}</p>
-      </div>
+    <header class="page-head">
+      <h1>Runs</h1>
+      <p>A run groups the inspections saved between Start run and End run. Newest first.</p>
     </header>
 
     <section class="panel" aria-labelledby="runsTitle">
-      <div class="panel-head">
-        <span class="panel-icon" aria-hidden="true">≡</span>
-        <div><h2 id="runsTitle">All runs</h2><p>Newest first. Open a run to see its printable report.</p></div>
-      </div>
+      <h2 id="runsTitle" class="sr-only">All runs</h2>
       {% if runs %}
       <div class="table-wrap">
         <table>
-          <thead><tr><th scope="col">Run</th><th scope="col">Started</th><th scope="col">Ended</th><th scope="col">Inspections</th><th scope="col">Average</th><th scope="col">Highest</th><th scope="col">Pending</th><th scope="col">Accepted</th><th scope="col">Rejected</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th scope="col">Run</th><th scope="col">Started</th><th scope="col">Ended</th><th scope="col">Inspections</th><th scope="col">Average</th><th scope="col">Highest</th><th scope="col">Review</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>
             {% for r in runs %}
             <tr>
-              <td><strong>{{ r.name }}</strong></td>
-              <td>{{ r.started }}</td>
-              <td>{% if r.ended %}{{ r.ended }}{% else %}<strong>Active</strong>{% endif %}</td>
+              <td><span class="code">{{ r.name }}</span></td>
+              <td>{{ r.started[:16] }}</td>
+              <td>{% if r.ended %}{{ r.ended[:16] }}{% else %}<span class="live-badge">Active</span>{% endif %}</td>
               <td>{{ r.count }}</td>
-              <td>{% if r.average is not none %}{{ r.average }}%{% else %}–{% endif %}</td>
-              <td>{% if r.highest is not none %}{{ r.highest }}%{% else %}–{% endif %}</td>
-              <td>{{ r.pending }}</td><td>{{ r.accepted }}</td><td>{{ r.rejected }}</td>
+              <td>{% if r.average is not none %}<strong>{{ r.average }}%</strong>{% else %}<span class="note">–</span>{% endif %}</td>
+              <td>{% if r.highest is not none %}{{ r.highest }}%{% else %}<span class="note">–</span>{% endif %}</td>
               <td>
-                <a href="{{ url_for('report', run=r.id) }}" target="_blank" rel="noopener">Report</a>
-                {% if not r.ended %}
-                <form method="post" action="{{ url_for('runs_end') }}" style="display:inline"><button type="submit">End run</button></form>
-                {% endif %}
+                <span title="Pending"><i class="dot pending"></i> {{ r.pending }}</span>&ensp;
+                <span title="Accepted"><i class="dot accepted"></i> {{ r.accepted }}</span>&ensp;
+                <span title="Rejected"><i class="dot rejected"></i> {{ r.rejected }}</span>
+              </td>
+              <td>
+                <div class="actions">
+                  <a class="button quiet" href="{{ url_for('report', run=r.id) }}" target="_blank" rel="noopener">Report</a>
+                  {% if not r.ended %}
+                  <form class="inline-form" method="post" action="{{ url_for('runs_end') }}"><button type="submit">End run</button></form>
+                  {% endif %}
+                </div>
               </td>
             </tr>
             {% endfor %}
@@ -63,7 +51,11 @@
       </div>
       <p class="note">Average and highest are shares of the visible surface in each inspection. A run with no inspections has no values.</p>
       {% else %}
-      <p class="msg">No runs yet. Start one on the console, above the save form.</p>
+      <div class="empty">
+        <strong>No runs yet</strong>
+        <span>Name a run in the bar at the top of the console and press Start run. Everything you save afterwards belongs to it.</span>
+        <a class="button primary" href="{{ url_for('index') }}">Go to the console</a>
+      </div>
       {% endif %}
     </section>
   </main>

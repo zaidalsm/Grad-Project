@@ -3,75 +3,80 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#132922">
+  <meta name="theme-color" content="#151b20">
   <title>Overview · Corrosion Inspection</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='inspection.css') }}">
 </head>
 <body>
-  <aside class="sidebar">
-    <a class="brand" href="{{ url_for('index') }}">
-      <span class="brand-mark" aria-hidden="true">◎</span>
-      <span>Corrosion<span class="brand-subtitle">Inspection</span></span>
-    </a>
-    <nav aria-label="Workspace">
-      <a class="nav-link" href="{{ url_for('index') }}"><span aria-hidden="true">⌖</span> Inspection console</a>
-      <a class="nav-link" href="{{ url_for('index') }}#records"><span aria-hidden="true">▤</span> Saved inspections</a>
-      <a class="nav-link active" href="{{ url_for('overview') }}"><span aria-hidden="true">◧</span> Overview</a>
-      <a class="nav-link" href="{{ url_for('runs_page') }}"><span aria-hidden="true">≡</span> Runs</a>
-      <a class="nav-link" href="{{ url_for('report') }}"><span aria-hidden="true">↗</span> Reports</a>
-    </nav>
-    <div class="sidebar-foot">SURFACE INSPECTION</div>
-  </aside>
+  {% set active = 'overview' %}{% include '_sidebar.html' %}
 
   <main class="workspace">
-    <header class="workspace-head">
-      <div>
-        <h1>Overview</h1>
-        <p>Totals and trends across all saved inspections · Model {{ model }}</p>
-      </div>
+    <header class="page-head">
+      <h1>Overview</h1>
+      <p>Everything saved so far, by severity, review state and zone.</p>
     </header>
 
-    <div class="metrics" aria-label="Inspections by severity">
-      <div class="metric"><span>No corrosion</span><strong>{{ summary.severity['none'] }}</strong></div>
-      <div class="metric"><span>Low</span><strong>{{ summary.severity['low'] }}</strong></div>
-      <div class="metric"><span>Medium</span><strong>{{ summary.severity['medium'] }}</strong></div>
-      <div class="metric"><span>High</span><strong>{{ summary.severity['high'] }}</strong></div>
-    </div>
-
-    <div class="metrics" aria-label="Inspections by review status">
-      <div class="metric"><span>All inspections</span><strong>{{ total }}</strong></div>
-      <div class="metric"><span><i class="dot pending"></i> Pending review</span><strong>{{ counts.pending }}</strong></div>
-      <div class="metric"><span><i class="dot accepted"></i> Accepted</span><strong>{{ counts.accepted }}</strong></div>
-      <div class="metric"><span><i class="dot rejected"></i> Rejected</span><strong>{{ counts.rejected }}</strong></div>
-    </div>
+    {% set sev_names = {'none': 'No corrosion', 'low': 'Low', 'medium': 'Medium', 'high': 'High'} %}
+    {% set sev_total = summary.severity.values()|sum %}
+    <section class="panel" aria-labelledby="sevTitle">
+      <h2 id="sevTitle">Severity of saved inspections</h2>
+      <div class="sevbar" role="img" aria-label="{% for k, label in sev_names.items() %}{{ label }} {{ summary.severity[k] }}{% if not loop.last %}, {% endif %}{% endfor %}">
+        {% if sev_total %}
+          {% for k in ['none', 'low', 'medium', 'high'] %}{% if summary.severity[k] %}
+          <div data-sev="{{ k }}" style="flex: {{ summary.severity[k] }}" title="{{ sev_names[k] }}: {{ summary.severity[k] }}">{{ summary.severity[k] }}</div>
+          {% endif %}{% endfor %}
+        {% else %}
+          <span class="sevbar-empty">Nothing saved yet</span>
+        {% endif %}
+      </div>
+      <div class="sev-legend">
+        {% for k in ['none', 'low', 'medium', 'high'] %}
+        <div data-sev="{{ k }}"><span>{{ sev_names[k] }}</span><strong>{{ summary.severity[k] }}</strong></div>
+        {% endfor %}
+      </div>
+      <div class="review-line" aria-label="Review state">
+        <span><strong>{{ total }}</strong>inspections</span>
+        <span><i class="dot pending"></i> <strong>{{ counts.pending }}</strong>waiting for review</span>
+        <span><i class="dot accepted"></i> <strong>{{ counts.accepted }}</strong>accepted</span>
+        <span><i class="dot rejected"></i> <strong>{{ counts.rejected }}</strong>rejected</span>
+        <span><i class="dot pending"></i> <strong>{{ summary.open }}</strong>open problems</span>
+        <span><i class="dot accepted"></i> <strong>{{ summary.resolved }}</strong>resolved problems</span>
+      </div>
+      <p class="note">Severity bands are indicative and use the share of the visible surface: {{ bands }}.</p>
+    </section>
 
     <section class="panel" aria-labelledby="zonesTitle">
-      <div class="panel-head">
-        <span class="panel-icon" aria-hidden="true">◧</span>
-        <div><h2 id="zonesTitle">Zones</h2><p>One row per zone. The bar compares average corrosion between zones.</p></div>
-      </div>
+      <h2 id="zonesTitle">Zones</h2>
       {% if summary.zones %}
       <div class="table-wrap">
         <table>
-          <thead><tr><th scope="col">Zone</th><th scope="col">Inspections</th><th scope="col">Average</th><th scope="col">Compared</th><th scope="col">First</th><th scope="col">Latest</th><th scope="col">Change</th><th scope="col"><span class="sr-only">Report</span></th></tr></thead>
+          <thead><tr><th scope="col">Zone</th><th scope="col">Inspections</th><th scope="col">Average</th><th scope="col">Compared with other zones</th><th scope="col">First</th><th scope="col">Latest</th><th scope="col">Change</th><th scope="col">Open</th><th scope="col">Resolved</th><th scope="col"><span class="sr-only">Report</span></th></tr></thead>
           <tbody>
             {% for z in summary.zones %}
             <tr>
-              <td><strong>{{ z.zone }}</strong></td><td>{{ z.count }}</td><td>{{ z.average }}%</td>
-              <td style="min-width:120px"><span style="display:block;height:8px;border-radius:4px;background:currentColor;opacity:.55;width:{{ [ (z.average / top * 100)|round(0), 2 ]|max }}%"></span></td>
-              <td>{{ z.first }}%</td><td>{{ z.latest }}%</td>
-              <td>{% if z.count > 1 %}{{ '%+.1f' % z.change }} points{% else %}–{% endif %}</td>
-              <td><a href="{{ url_for('report', zone=z.zone) }}">Report</a></td>
+              <td><span class="code">{{ z.zone }}</span></td>
+              <td>{{ z.count }}</td>
+              <td><strong>{{ z.average }}%</strong></td>
+              <td><span class="zone-bar"><i style="width: {{ [(z.average / top * 100)|round(0), 2]|max }}%"></i></span></td>
+              <td>{{ z.first }}%</td>
+              <td>{{ z.latest }}%</td>
+              <td>{% if z.count > 1 %}<span class="{{ 'trend-up' if z.change > 0 else 'trend-down' if z.change < 0 else '' }}">{{ '%+.1f' % z.change }} points</span>{% else %}<span class="note">One inspection</span>{% endif %}</td>
+              <td>{{ z.open }}</td><td>{{ z.resolved }}</td>
+              <td><a class="button quiet" href="{{ url_for('report', zone=z.zone) }}">Report</a></td>
             </tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
-      <p class="note">Change compares the first and the latest inspection of a zone. It is only meaningful if the photos were taken from similar positions and in similar light.</p>
+      <p class="note">A problem is an inspection with corrosion detected (low, medium or high) that was not rejected. Resolved means someone marked it resolved in the Review window; it is not verified by a new photo.</p>
+      <p class="note">Change compares the first and the latest inspection of a zone. It only means something if both photos were taken from a similar position and in similar light.</p>
       {% else %}
-      <p class="msg">No saved inspections yet. Capture or upload a photo on the console to begin.</p>
+      <div class="empty">
+        <strong>No zones yet</strong>
+        <span>Save an inspection with a zone name on the console and it appears here.</span>
+        <a class="button primary" href="{{ url_for('index') }}">Go to the console</a>
+      </div>
       {% endif %}
-      <p class="note">Indicative severity bands (share of the visible surface): {{ bands }}.</p>
     </section>
   </main>
 </body>
